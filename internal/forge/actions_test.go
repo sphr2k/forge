@@ -124,7 +124,7 @@ func TestActionsExchange(t *testing.T) {
 	}
 	var logs bytes.Buffer
 	h := NewSTSHandler(a, &fakeIssuer{}, 2, slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Setenv("CLOUDFLARE_PROVISIONER_TOKEN", "")
+	t.Setenv("CLOUDFLARE_API_TOKEN", "")
 	if h.ConfigureCloudflare(t.Context()) == nil {
 		t.Fatal("accepted missing root")
 	}

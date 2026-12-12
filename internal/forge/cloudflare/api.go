@@ -105,7 +105,7 @@ func newAPI(ctx context.Context, account, token string, budget int, interval tim
 	if logger == nil {
 		logger = slog.Default()
 	}
-	a := &API{logger: logger, account: account, token: token, budget: budget, client: &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, gate: make(chan struct{}, 1), pending: make(map[string]time.Time)}
+	a := &API{logger: logger, account: account, token: token, budget: budget, client: accountClient(transport), gate: make(chan struct{}, 1), pending: make(map[string]time.Time)}
 	if err := a.loadGroups(ctx); err != nil {
 		return nil, err
 	}
@@ -270,4 +270,8 @@ func (a *API) Issue(ctx context.Context, requested []APIGrant, ttl time.Duration
 		return nil, errAPI
 	}
 	return apiCredential{t.Value, t.Expires}, nil
+}
+
+func accountClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }

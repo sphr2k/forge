@@ -95,27 +95,26 @@ type cloudflareBroker struct {
 	counts   map[string]int
 }
 
-// ConfigureCloudflare runs before the public listener starts. Each root is
-// required only when at least one grant enables that credential type.
+// ConfigureCloudflare runs before the public listener starts. An enabled
+// Cloudflare account must have a verified root even before the first grant.
 func (h *STSHandler) ConfigureCloudflare(ctx context.Context) error {
 	cfg := h.auth.cloudflare
 	if cfg == nil {
 		return nil
 	}
-	b := &cloudflareBroker{capacity: make(chan struct{}, cfg.Concurrent)}
+	token := os.Getenv("CLOUDFLARE_API_TOKEN")
+	r2, err := cloudflare.R2FromToken(ctx, cfg.Account, token)
+	if err != nil {
+		return err
+	}
+	b := &cloudflareBroker{r2: r2, capacity: make(chan struct{}, cfg.Concurrent)}
 	for _, g := range h.auth.grants {
-		if g.Cloudflare == nil {
-			continue
-		}
-		var err error
-		if g.Cloudflare.API != nil && b.api == nil {
-			b.api, err = cloudflare.NewAPI(ctx, cfg.Account, os.Getenv("CLOUDFLARE_PROVISIONER_TOKEN"), cfg.TokenBudget, cfg.CleanupInterval, h.log)
-		}
-		if g.Cloudflare.R2 != nil && b.r2 == nil {
-			b.r2, err = cloudflare.NewR2(cfg.Account, os.Getenv("R2_ACCESS_KEY_ID"), os.Getenv("R2_SECRET_ACCESS_KEY"))
-		}
-		if err != nil {
-			return err
+		if g.Cloudflare != nil && g.Cloudflare.API != nil {
+			b.api, err = cloudflare.NewAPI(ctx, cfg.Account, token, cfg.TokenBudget, cfg.CleanupInterval, h.log)
+			if err != nil {
+				return err
+			}
+			break
 		}
 	}
 	h.cf = b
