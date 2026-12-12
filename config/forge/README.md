@@ -58,9 +58,12 @@ REST example for the fixture:
 Each entry selects account permissions or names one exact zone ID with
 `zone`. Forge resolves allowlisted selectable groups by native name and
 scope. All requested resource and permission pairs require grants. No
-wildcards or token management. Restrict `CLOUDFLARE_PROVISIONER_TOKEN`
-to dedicated token administration. Treat it as an account root.
-Startup depends on permission discovery and an initial inventory pass.
+wildcards or token management. Configure one account-owned `CLOUDFLARE_API_TOKEN`
+with Account API Tokens Read and Edit and Workers R2 Storage Edit.
+When the cloudflare section is present, startup requires successful account
+token verification. Verification establishes identity and active status.
+It does not prove that the configured permissions are sufficient.
+REST grants also require permission discovery and an initial inventory pass.
 Use one issuing process. Rotation changes the ownership signature, so
 reconcile before replacing this root. Review failed revocations manually.
 
@@ -70,8 +73,10 @@ R2 example for the fixture:
 {"account":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","r2":{"bucket":"example-state","prefix":"production/network/","actions":["GetObject"]}}
 ```
 
-Restrict the independent `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`
-parent to the necessary buckets and actions. Local signing targets the
+Forge uses the verified token ID as the R2 access key ID and the lowercase
+SHA-256 hex digest of the token value as the parent secret in memory.
+Rotating the root affects REST cleanup and all derived R2 sessions.
+Keep consumer grants limited to required resources. Local signing targets the
 global account S3 endpoint. Prefixes are nonempty directories ending in
 a slash. Each path segment uses ASCII letters, digits, dot, underscore
 or hyphen and cannot be a relative navigation segment. Pass all three
