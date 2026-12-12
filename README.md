@@ -13,3 +13,16 @@ approval remains independent of image publication.
 
 After building `bin/forge`, run `uv run --with cryptography python test/forge/smoke.py`
 for isolated HTTP tests against a local registry fixture.
+
+## OCI installer for mise
+
+Forge also maintains the [mise-oci Lua backend](mise-oci.md). Its entry points
+live at the repository root for installation by mise. It runs independently of
+the Go service. Use the plugin environment for development and CI.
+
+```sh
+mise -E plugin install
+mise -E plugin run plugin-ci
+```
+
+The plugin uses the MIT license in [LICENSE.mise-oci](LICENSE.mise-oci).
