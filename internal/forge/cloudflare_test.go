@@ -1,0 +1,161 @@
+package forge
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/sphr2k/forge/internal/forge/cloudflare"
+)
+
+const statePolicyGrant = `r2:
+        bucket: example-state
+        prefix: production/network/
+        actions: [HeadObject, GetObject, PutObject, DeleteObject]
+      r2StateMaxTTL: 45m`
+
+func statePolicy(t *testing.T, grant string) string {
+	t.Helper()
+	return strings.Replace(actionsExample(t), "r2: {bucket: example-state, prefix: production/, actions: [GetObject]}", grant, 1)
+}
+
+func TestCloudflareStatePolicy(t *testing.T) {
+	for name, invalid := range map[string]string{
+		"above ceiling": strings.Replace(statePolicyGrant, "45m", "1h1s", 1),
+		"below floor":   strings.Replace(statePolicyGrant, "45m", "5m", 1),
+		"zero":          strings.Replace(statePolicyGrant, "45m", "0s", 1),
+		"fraction":      strings.Replace(statePolicyGrant, "45m", "45m500ms", 1),
+		"listing":       strings.Replace(statePolicyGrant, "HeadObject", "ListObjectsV2", 1),
+		"management":    strings.Replace(statePolicyGrant, "HeadObject", "DeleteBucket", 1),
+		"api grant":     "api: {permissions: [Account Settings Read]}\n      r2StateMaxTTL: 45m",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, _, err := ParsePolicy([]byte(statePolicy(t, invalid))); err == nil {
+				t.Fatal("invalid state policy was accepted")
+			}
+		})
+	}
+}
+
+func TestCloudflareR2StateExchange(t *testing.T) {
+	a, issuers, err := ParsePolicy([]byte(statePolicy(t, statePolicyGrant)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}}
+	issuer := issuers[0].forAudience("forge-cloudflare-r2")
+	a.issuers = []verifiedIssuer{{issuer, oidc.NewVerifier(issuer.Issuer, keys, &oidc.Config{ClientID: "forge-cloudflare-r2"})}}
+	// Use a higher test request budget to exercise the scope checks independently.
+	a.cloudflare.PerMinute = 100
+	var logs bytes.Buffer
+	handler := NewSTSHandler(a, nil, 1, slog.New(slog.NewJSONHandler(&logs, nil)))
+	r2, err := cloudflare.NewR2(a.cloudflare.Account, "test-key", "parent-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler.cf = &cloudflareBroker{r2: r2, capacity: make(chan struct{}, 1)}
+	claims := actionsClaims()
+	claims[audClaim] = "forge-cloudflare-r2"
+	raw := signClaims(t, key, claims)
+
+	const prefix = "production/network/"
+	const bucket = "example-state"
+	const actions = `["GetObject","PutObject","DeleteObject"]`
+	tests := []struct {
+		name, account, bucket, prefix, actions, ttl string
+		code                                        int
+		seconds                                     int64
+	}{
+		{"default", a.cloudflare.Account, bucket, prefix, actions, "", 200, 300},
+		{"explicit short", a.cloudflare.Account, bucket, prefix, actions, "300", 200, 300},
+		{"narrow short prefix", a.cloudflare.Account, bucket, prefix + "sub/", actions, "300", 200, 300},
+		{"extended", a.cloudflare.Account, bucket, prefix, actions, "2700", 200, 2700},
+		{"above grant", a.cloudflare.Account, bucket, prefix, actions, "2701", 403, 0},
+		{"above ceiling", a.cloudflare.Account, bucket, prefix, actions, "3601", 400, 0},
+		{"other account", strings.Repeat("b", 32), bucket, prefix, actions, "2700", 400, 0},
+		{"other bucket", a.cloudflare.Account, "other-state", prefix, actions, "2700", 403, 0},
+		{"sibling", a.cloudflare.Account, bucket, "production/network-other/", actions, "2700", 403, 0},
+		{"subdirectory", a.cloudflare.Account, bucket, prefix + "sub/", actions, "2700", 403, 0},
+		{"broader", a.cloudflare.Account, bucket, "production/", actions, "2700", 403, 0},
+		{"empty", a.cloudflare.Account, bucket, "", actions, "2700", 400, 0},
+		{"encoded", a.cloudflare.Account, bucket, prefix + "%2F/", actions, "2700", 400, 0},
+		{"navigation", a.cloudflare.Account, bucket, prefix + "../", actions, "2700", 400, 0},
+		{"no boundary", a.cloudflare.Account, bucket, strings.TrimSuffix(prefix, "/"), actions, "2700", 400, 0},
+		{"listing", a.cloudflare.Account, bucket, prefix, `["ListObjectsV2"]`, "2700", 403, 0},
+		{"admin", a.cloudflare.Account, bucket, prefix, `["DeleteBucket"]`, "2700", 400, 0},
+		{"zero", a.cloudflare.Account, bucket, prefix, actions, "0", 400, 0},
+	}
+	send := func(t *testing.T, body string, want int, seconds int64) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, r2Path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+raw)
+		req.Header.Set("Content-Type", "application/json")
+		before := time.Now().UTC().Truncate(time.Second)
+		handler.ServeHTTP(w, req)
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("status = %d, want %d", w.Code, want)
+		}
+		if w.Code != http.StatusOK {
+			if strings.Contains(w.Body.String(), "session_token") {
+				t.Fatal("rejected exchange returned credentials")
+			}
+			return
+		}
+		var response struct {
+			SessionToken string    `json:"session_token"`
+			TemporaryKey string    `json:"secret_access_key"`
+			ExpiresAt    time.Time `json:"expires_at"`
+		}
+		if json.Unmarshal(w.Body.Bytes(), &response) != nil || response.SessionToken == "" || response.TemporaryKey == "" ||
+			response.ExpiresAt.Before(before.Add(time.Duration(seconds)*time.Second)) ||
+			response.ExpiresAt.After(time.Now().Truncate(time.Second).Add(time.Duration(seconds)*time.Second)) {
+			t.Fatal("missing result or unexpected expiration")
+		}
+		if strings.Contains(logs.String(), response.SessionToken) || strings.Contains(logs.String(), response.TemporaryKey) {
+			t.Fatal("audit disclosed credentials")
+		}
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"account":%q,"r2":{"bucket":%q,"prefix":%q,"actions":%s}`, tc.account, tc.bucket, tc.prefix, tc.actions)
+			if tc.ttl != "" {
+				body += `,"ttl_seconds":` + tc.ttl
+			}
+			send(t, body+"}", tc.code, tc.seconds)
+		})
+	}
+	const longBody = `{"account":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","r2":{"bucket":"example-state","prefix":"production/network/","actions":["GetObject"]},"ttl_seconds":3600}`
+	for i := range a.grants {
+		if cf := a.grants[i].Cloudflare; cf != nil && cf.R2 != nil {
+			hour := time.Hour
+			cf.R2StateMaxTTL = &hour
+		}
+	}
+	send(t, longBody, http.StatusOK, 3600)
+	// Lack of an opt-in cannot be inferred from a longer legacy maxTTL.
+	for i := range a.grants {
+		if a.grants[i].Cloudflare != nil {
+			a.grants[i].Cloudflare.R2StateMaxTTL = nil
+		}
+	}
+	send(t, longBody, http.StatusForbidden, 0)
+	if strings.Contains(logs.String(), raw) || strings.Contains(logs.String(), "parent-secret") ||
+		strings.Contains(logs.String(), "other-state") || !strings.Contains(logs.String(), `"ttl_seconds":2700`) {
+		t.Fatal("audit scope, lifetime or redaction mismatch")
+	}
+}

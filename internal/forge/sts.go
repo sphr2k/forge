@@ -18,6 +18,7 @@ import (
 )
 
 type STSHandler struct {
+	doppler  dopplerIssuer
 	cf       *cloudflareBroker
 	auth     *Auth
 	issuer   githubapp.Issuer
@@ -62,6 +63,10 @@ func requestID() string {
 func (h *STSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
+	if r.URL.Path == dopplerPath {
+		h.exchangeDoppler(w, r)
+		return
+	}
 	if r.URL.Path == apiPath || r.URL.Path == r2Path {
 		h.exchangeCloudflare(w, r)
 		return

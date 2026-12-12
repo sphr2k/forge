@@ -186,6 +186,8 @@ def main():
    status,_,_=request("GET",PROXY+"/v2/sphr2k/test/referrers/"+digest,main_token)
    check("referrers GET",status,200)
    def rss(pid):
+    if not Path("/proc").is_dir():
+     return subprocess.check_output(["ps","-o","rss=","-p",str(pid)],text=True).strip()+" kB"
     for line in Path(f"/proc/{pid}/status").read_text().splitlines():
      if line.startswith("VmRSS:"):return line.split(":",1)[1].strip()
     return "?"

@@ -233,7 +233,7 @@ func TestAPIPermissionPages(t *testing.T) {
 		})
 		a := API{account: apiAccount, token: apiRoot, client: &http.Client{Transport: transport}}
 		err := a.loadGroups(t.Context())
-		if ignored && err == nil || !ignored && (err != nil || a.groups[metadataRead] != apiOther) {
+		if ignored && err == nil || !ignored && (err != nil || a.groups[apiGroupKey{metadataRead, accountScope}] != apiOther) {
 			t.Fatalf("ignored=%v, error=%v", ignored, err)
 		}
 	}

@@ -44,12 +44,14 @@ type OCIGrant struct {
 	Actions      []string `yaml:"actions"`
 }
 type GrantConfig struct {
+	Doppler    *DopplerGrant    `yaml:"doppler,omitempty"`
 	Cloudflare *CloudflareGrant `yaml:"cloudflare,omitempty"`
 	Principal  string           `yaml:"principal"`
 	OCI        *OCIGrant        `yaml:"oci,omitempty"`
 	GitHub     *domain.Grant    `yaml:"github,omitempty"`
 }
 type PolicyConfig struct {
+	Doppler    *DopplerConfig    `yaml:"doppler,omitempty"`
 	Cloudflare *CloudflareConfig `yaml:"cloudflare,omitempty"`
 	APIVersion string            `yaml:"apiVersion"`
 	Issuers    []IssuerConfig    `yaml:"issuers"`
@@ -70,6 +72,7 @@ type verifiedIssuer struct {
 	verifier *oidc.IDTokenVerifier
 }
 type Auth struct {
+	doppler    *DopplerConfig
 	cloudflare *CloudflareConfig
 	issuers    []verifiedIssuer
 	principals []compiledPrincipal
@@ -106,14 +109,18 @@ func ParsePolicy(data []byte) (*Auth, []IssuerConfig, error) {
 			return nil, nil, err
 		}
 	}
-	a := &Auth{cloudflare: cfg.Cloudflare}
-	principalMap := map[string]bool{}
-	principalIssuer := map[string]string{}
+	if cfg.Doppler != nil {
+		if err := cfg.Doppler.validate(); err != nil {
+			return nil, nil, err
+		}
+	}
+	a := &Auth{cloudflare: cfg.Cloudflare, doppler: cfg.Doppler}
+	principals := map[string]PrincipalConfig{}
 	for _, p := range cfg.Principals {
 		if p.ID == "" || p.Condition == "" || p.Issuer == "" {
 			return nil, nil, errors.New("incomplete principal")
 		}
-		if principalMap[p.ID] {
+		if _, exists := principals[p.ID]; exists {
 			return nil, nil, fmt.Errorf("duplicate principal %q", p.ID)
 		}
 		if _, ok := idmap[p.Issuer]; !ok {
@@ -134,12 +141,19 @@ func ParsePolicy(data []byte) (*Auth, []IssuerConfig, error) {
 			return nil, nil, err
 		}
 		a.principals = append(a.principals, compiledPrincipal{cfg: p, program: program})
-		principalMap[p.ID] = true
-		principalIssuer[p.ID] = p.Issuer
+		principals[p.ID] = p
 	}
 	for _, g := range cfg.Grants {
-		issuer := idmap[principalIssuer[g.Principal]]
-		if err := g.validateDomain(issuer, cfg.Cloudflare); err != nil {
+		principal := principals[g.Principal]
+		issuer := idmap[principal.Issuer]
+		if b := principal.Actions; b != nil && b.Event == scheduledEvent && g.GitHub == nil {
+			return nil, nil, errors.New("scheduled Actions grants require GitHub resources")
+		}
+		if g.Doppler != nil {
+			if err := g.validateDoppler(issuer, cfg.Doppler); err != nil {
+				return nil, nil, err
+			}
+		} else if err := g.validateDomain(issuer, cfg.Cloudflare); err != nil {
 			return nil, nil, err
 		}
 		if err := g.validateLegacyGrant(); err != nil {

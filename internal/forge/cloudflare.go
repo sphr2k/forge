@@ -59,8 +59,15 @@ func (c *CloudflareConfig) validate() error {
 }
 
 type CloudflareGrant struct {
-	API *cloudflare.APIGrant `yaml:"api,omitempty"`
-	R2  *cloudflare.R2Grant  `yaml:"r2,omitempty"`
+	API           *cloudflare.APIGrant `yaml:"api,omitempty"`
+	R2            *cloudflare.R2Grant  `yaml:"r2,omitempty"`
+	R2StateMaxTTL *time.Duration       `yaml:"r2StateMaxTTL,omitempty"`
+}
+
+func (g CloudflareGrant) validR2State() bool {
+	return g.R2 != nil && g.R2StateMaxTTL != nil &&
+		*g.R2StateMaxTTL > cloudflare.R2MaxTTL && *g.R2StateMaxTTL <= cloudflare.R2StateMaxTTL &&
+		*g.R2StateMaxTTL%time.Second == 0 && g.R2.ValidateState() == nil
 }
 
 func (g GrantConfig) validateDomain(issuer IssuerConfig, cfg *CloudflareConfig) error {
@@ -70,6 +77,9 @@ func (g GrantConfig) validateDomain(issuer IssuerConfig, cfg *CloudflareConfig) 
 	if cf := g.Cloudflare; cf != nil {
 		if cfg == nil || (cf.API == nil) == (cf.R2 == nil) {
 			return errors.New("expected configured Cloudflare account and one credential type")
+		}
+		if cf.R2StateMaxTTL != nil && !cf.validR2State() {
+			return errors.New("expected a state-only R2 grant with a lifetime above five minutes and at most one hour")
 		}
 		if cf.API != nil && issuer.allows(apiUsage) {
 			return cf.API.Validate()
@@ -156,9 +166,13 @@ func (q *exchangeRequest) decode(w http.ResponseWriter, r *http.Request, cfg *Cl
 	if d.Decode(q) != nil || d.Decode(new(any)) != io.EOF || q.Account != cfg.Account {
 		return 0, false
 	}
-	ttl := cfg.DefaultTTL
+	ttl, maxTTL := cfg.DefaultTTL, cfg.MaxTTL
+	if usage == r2Usage {
+		ttl = min(ttl, cloudflare.R2MaxTTL)
+		maxTTL = cloudflare.R2StateMaxTTL
+	}
 	if q.TTL != nil {
-		if *q.TTL <= 0 || *q.TTL > int64(cfg.MaxTTL/time.Second) {
+		if *q.TTL <= 0 || *q.TTL > int64(maxTTL/time.Second) {
 			return 0, false
 		}
 		ttl = time.Duration(*q.TTL) * time.Second
@@ -177,7 +191,7 @@ func (q *exchangeRequest) decode(w http.ResponseWriter, r *http.Request, cfg *Cl
 	return ttl, true
 }
 
-func (a *Auth) coversCloudflare(ids []string, q exchangeRequest) bool {
+func (a *Auth) coversCloudflare(ids []string, q exchangeRequest, ttl time.Duration) bool {
 	var api []cloudflare.APIGrant
 	var r2 []cloudflare.R2Grant
 	for _, g := range a.grants {
@@ -187,12 +201,19 @@ func (a *Auth) coversCloudflare(ids []string, q exchangeRequest) bool {
 		if g.Cloudflare.API != nil {
 			api = append(api, *g.Cloudflare.API)
 		}
-		if g.Cloudflare.R2 != nil {
-			r2 = append(r2, *g.Cloudflare.R2)
+		if cf := g.Cloudflare; cf.R2 != nil {
+			if q.R2 != nil && ttl > cloudflare.R2MaxTTL {
+				if cf.validR2State() && ttl <= *cf.R2StateMaxTTL && cf.R2.Prefix == q.R2.Prefix &&
+					cloudflare.CoversR2([]cloudflare.R2Grant{*cf.R2}, *q.R2) {
+					return true
+				}
+			} else {
+				r2 = append(r2, *cf.R2)
+			}
 		}
 	}
 	if q.R2 != nil {
-		return cloudflare.CoversR2(r2, *q.R2)
+		return ttl <= min(a.cloudflare.MaxTTL, cloudflare.R2MaxTTL) && cloudflare.CoversR2(r2, *q.R2)
 	}
 	return cloudflare.CoversAPI(api, q.API)
 }
@@ -247,10 +268,12 @@ func (h *STSHandler) exchangeCloudflare(w http.ResponseWriter, r *http.Request) 
 	ids = h.auth.PrincipalIDs(ctx, ident)
 	ctx, expire := context.WithDeadline(ctx, ident.Expires)
 	defer expire()
-	if !h.auth.coversCloudflare(ids, q) {
+	if !h.auth.coversCloudflare(ids, q, ttl) {
 		fail(403, "permission_denied")
 		return
 	}
+	effectiveSeconds := int64(ttl / time.Second)
+	q.TTL = &effectiveSeconds
 	authorized = &q
 	select {
 	case b.capacity <- struct{}{}:
@@ -270,6 +293,8 @@ func (h *STSHandler) exchangeCloudflare(w http.ResponseWriter, r *http.Request) 
 	var issued any
 	if usage == apiUsage {
 		issued, err = b.api.Issue(ctx, q.API, ttl)
+	} else if ttl > cloudflare.R2MaxTTL {
+		issued, err = b.r2.IssueState(*q.R2, ttl)
 	} else {
 		issued, err = b.r2.Issue(*q.R2, ttl)
 	}

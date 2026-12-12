@@ -25,15 +25,34 @@ const (
 	zoneScope    = accountScope + ".zone"
 )
 
-// Explicit native names only. Never delegate management of tokens or account members.
-var apiScopes = map[string]string{
-	"Account Settings Read":      accountScope,
-	"Workers Metadata Read-Only": accountScope,
-	"Workers Scripts Read":       accountScope,
-	"Workers Scripts Write":      accountScope,
-	"Zone Read":                  zoneScope,
-	"DNS Read":                   zoneScope,
-	"DNS Write":                  zoneScope,
+type apiGroupKey struct{ name, scope string }
+
+// Explicit native names and scopes only. Cloudflare API-token and account
+// member administration are reserved for the broker's own bootstrap.
+var apiScopes = map[string][]string{
+	"Account Settings Read":            {accountScope},
+	"Workers Metadata Read-Only":       {accountScope},
+	"Workers Scripts Read":             {accountScope},
+	"Workers Scripts Write":            {accountScope},
+	"Workers KV Storage Metadata Read": {accountScope},
+	"Workers KV Storage Read":          {accountScope},
+	"Workers KV Storage Write":         {accountScope},
+	"Workers R2 Storage Metadata Read": {accountScope},
+	"Workers R2 Storage Read":          {accountScope},
+	"Workers R2 Storage Write":         {accountScope},
+	"Access: Apps Read":                {accountScope},
+	"Access: Apps Write":               {accountScope},
+	"Access: Policies Read":            {accountScope},
+	"Access: Policies Write":           {accountScope},
+	"Access: Apps and Policies Read":   {accountScope, zoneScope},
+	"Access: Apps and Policies Write":  {accountScope, zoneScope},
+	"Access: Service Tokens Read":      {accountScope},
+	"Access: Service Tokens Write":     {accountScope},
+	"MCP Portals Read":                 {accountScope},
+	"MCP Portals Write":                {accountScope},
+	"Zone Read":                        {zoneScope},
+	"DNS Read":                         {zoneScope},
+	"DNS Write":                        {zoneScope},
 }
 
 type APIGrant struct {
@@ -41,19 +60,19 @@ type APIGrant struct {
 	Permissions []string `yaml:"permissions" json:"permissions"`
 }
 
-func (g APIGrant) Validate() error {
-	scope := accountScope
+func (g APIGrant) scope() string {
 	if g.Zone != "" {
-		if !apiID.MatchString(g.Zone) {
-			return errAPIGrant
-		}
-		scope = zoneScope
+		return zoneScope
 	}
-	if len(g.Permissions) == 0 {
+	return accountScope
+}
+
+func (g APIGrant) Validate() error {
+	if g.Zone != "" && !apiID.MatchString(g.Zone) || len(g.Permissions) == 0 {
 		return errAPIGrant
 	}
 	for i, p := range g.Permissions {
-		if apiScopes[p] != scope || slices.Contains(g.Permissions[:i], p) {
+		if !slices.Contains(apiScopes[p], g.scope()) || slices.Contains(g.Permissions[:i], p) {
 			return errAPIGrant
 		}
 	}
@@ -87,7 +106,7 @@ type API struct {
 	budget         int
 	logger         *slog.Logger
 	client         *http.Client
-	groups         map[string]string
+	groups         map[apiGroupKey]string
 	// Serialize inventory and creation within this process. Keep only names and
 	// deadlines for creations that may not yet be visible in the list API.
 	gate    chan struct{}
@@ -162,7 +181,7 @@ func (a *API) policies(requested []APIGrant) ([]apiPolicy, error) {
 		}
 		policy := apiPolicy{Effect: "allow", Resources: map[string]string{resource: "*"}}
 		for _, p := range g.Permissions {
-			id, ok := a.groups[p]
+			id, ok := a.groups[apiGroupKey{p, g.scope()}]
 			if !ok {
 				return nil, errAPIGrant
 			}
