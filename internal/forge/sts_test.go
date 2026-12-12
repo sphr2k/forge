@@ -70,8 +70,8 @@ func TestSTSJWTBoundaryAndExchange(t *testing.T) {
 		case "/.well-known/openid-configuration":
 			_, _ = fmt.Fprintf(w, `{"issuer":%q,"jwks_uri":%q,"authorization_endpoint":%q,"response_types_supported":["id_token"],"subject_types_supported":["public"],"id_token_signing_alg_values_supported":["RS256"]}`, url, url+"/keys", url+"/authorize")
 		case "/keys":
-			e := big.NewInt(int64(key.PublicKey.E)).Bytes()
-			_, _ = fmt.Fprintf(w, `{"keys":[{"kty":"RSA","alg":"RS256","use":"sig","kid":"fixture","n":%q,"e":%q}]}`, base64.RawURLEncoding.EncodeToString(key.PublicKey.N.Bytes()), base64.RawURLEncoding.EncodeToString(e))
+			e := big.NewInt(int64(key.E)).Bytes()
+			_, _ = fmt.Fprintf(w, `{"keys":[{"kty":"RSA","alg":"RS256","use":"sig","kid":"fixture","n":%q,"e":%q}]}`, base64.RawURLEncoding.EncodeToString(key.N.Bytes()), base64.RawURLEncoding.EncodeToString(e))
 		default:
 			w.WriteHeader(404)
 		}

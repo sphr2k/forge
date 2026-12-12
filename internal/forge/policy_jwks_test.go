@@ -51,10 +51,10 @@ func TestKubernetesIssuerIndependentJWKSURI(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/jwk-set+json")
-		e := big.NewInt(int64(key.PublicKey.E)).Bytes()
+		e := big.NewInt(int64(key.E)).Bytes()
 		_, _ = fmt.Fprintf(w,
 			`{"keys":[{"kty":"RSA","alg":"RS256","use":"sig","kid":"fixture","n":%q,"e":%q}]}`,
-			base64.RawURLEncoding.EncodeToString(key.PublicKey.N.Bytes()), base64.RawURLEncoding.EncodeToString(e))
+			base64.RawURLEncoding.EncodeToString(key.N.Bytes()), base64.RawURLEncoding.EncodeToString(e))
 	}))
 	defer jwks.Close()
 
