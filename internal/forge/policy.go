@@ -1,0 +1,420 @@
+package forge
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/google/cel-go/cel"
+	"github.com/sphr2k/forge/internal/forge/domain"
+	"go.yaml.in/yaml/v3"
+)
+
+const (
+	httpsScheme = "https"
+	githubUsage = "sts"
+	pushAction  = "push"
+	pullAction  = "pull"
+)
+
+type IssuerConfig struct {
+	ID        string   `yaml:"id"`
+	Issuer    string   `yaml:"issuer"`
+	JWKSURI   string   `yaml:"jwksUri,omitempty"`
+	Audiences []string `yaml:"audiences"`
+	Usage     string   `yaml:"usage"` // oci, sts or github-actions
+}
+type PrincipalConfig struct {
+	Actions   *ActionsBinding `yaml:"actions,omitempty"`
+	ID        string          `yaml:"id"`
+	Issuer    string          `yaml:"issuer"`
+	Condition string          `yaml:"condition"`
+}
+type OCIGrant struct {
+	Repositories []string `yaml:"repositories"`
+	Actions      []string `yaml:"actions"`
+}
+type GrantConfig struct {
+	Cloudflare *CloudflareGrant `yaml:"cloudflare,omitempty"`
+	Principal  string           `yaml:"principal"`
+	OCI        *OCIGrant        `yaml:"oci,omitempty"`
+	GitHub     *domain.Grant    `yaml:"github,omitempty"`
+}
+type PolicyConfig struct {
+	Cloudflare *CloudflareConfig `yaml:"cloudflare,omitempty"`
+	APIVersion string            `yaml:"apiVersion"`
+	Issuers    []IssuerConfig    `yaml:"issuers"`
+	Principals []PrincipalConfig `yaml:"principals"`
+	Grants     []GrantConfig     `yaml:"grants"`
+}
+type VerifiedIdentity struct {
+	Expires  time.Time
+	Claims   map[string]any
+	IssuerID string
+}
+type compiledPrincipal struct {
+	cfg     PrincipalConfig
+	program cel.Program
+}
+type verifiedIssuer struct {
+	config   IssuerConfig
+	verifier *oidc.IDTokenVerifier
+}
+type Auth struct {
+	cloudflare *CloudflareConfig
+	issuers    []verifiedIssuer
+	principals []compiledPrincipal
+	grants     []GrantConfig
+}
+
+func ParsePolicy(data []byte) (*Auth, []IssuerConfig, error) {
+	var cfg PolicyConfig
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&cfg); err != nil {
+		return nil, nil, err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return nil, nil, errors.New("multiple policy documents or trailing data")
+	}
+	if cfg.APIVersion != "forge/v1" {
+		return nil, nil, errors.New("unsupported policy apiVersion")
+	}
+	if len(cfg.Issuers) == 0 || len(cfg.Principals) == 0 || len(cfg.Grants) == 0 {
+		return nil, nil, errors.New("issuers, principals and grants required")
+	}
+	idmap, err := validateIssuers(cfg.Issuers)
+	if err != nil {
+		return nil, nil, err
+	}
+	env, err := cel.NewEnv(cel.Variable("claims", cel.MapType(cel.StringType, cel.DynType)))
+	if err != nil {
+		return nil, nil, err
+	}
+	if cfg.Cloudflare != nil {
+		if err := cfg.Cloudflare.validate(); err != nil {
+			return nil, nil, err
+		}
+	}
+	a := &Auth{cloudflare: cfg.Cloudflare}
+	principalMap := map[string]bool{}
+	principalIssuer := map[string]string{}
+	for _, p := range cfg.Principals {
+		if p.ID == "" || p.Condition == "" || p.Issuer == "" {
+			return nil, nil, errors.New("incomplete principal")
+		}
+		if principalMap[p.ID] {
+			return nil, nil, fmt.Errorf("duplicate principal %q", p.ID)
+		}
+		if _, ok := idmap[p.Issuer]; !ok {
+			return nil, nil, fmt.Errorf("principal %q has unknown issuer", p.ID)
+		}
+		if err := p.Actions.validate(idmap[p.Issuer]); err != nil {
+			return nil, nil, err
+		}
+		ast, problems := env.Compile(p.Condition)
+		if problems != nil && problems.Err() != nil {
+			return nil, nil, fmt.Errorf("principal %q: %w", p.ID, problems.Err())
+		}
+		if ast.OutputType() != cel.BoolType {
+			return nil, nil, fmt.Errorf("principal %q condition must return bool", p.ID)
+		}
+		program, err := env.Program(ast)
+		if err != nil {
+			return nil, nil, err
+		}
+		a.principals = append(a.principals, compiledPrincipal{cfg: p, program: program})
+		principalMap[p.ID] = true
+		principalIssuer[p.ID] = p.Issuer
+	}
+	for _, g := range cfg.Grants {
+		issuer := idmap[principalIssuer[g.Principal]]
+		if err := g.validateDomain(issuer, cfg.Cloudflare); err != nil {
+			return nil, nil, err
+		}
+		if err := g.validateLegacyGrant(); err != nil {
+			return nil, nil, err
+		}
+		a.grants = append(a.grants, g)
+	}
+	return a, cfg.Issuers, nil
+}
+func ValidatePolicyFile(file string) error {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	_, _, err = ParsePolicy(data)
+	return err
+}
+func NewAuth(ctx context.Context, file string) (*Auth, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	a, issuers, err := ParsePolicy(data)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range issuers {
+		var provider *oidc.Provider
+		var keySet oidc.KeySet
+		if c.JWKSURI != "" {
+			// Kubernetes' JWT issuer is cluster-internal, while the read-only
+			// JWKS is exposed at a separate public HTTPS URL.
+			keySet = oidc.NewRemoteKeySet(ctx, c.JWKSURI)
+		} else {
+			tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			provider, err = oidc.NewProvider(tctx, c.Issuer)
+			cancel()
+			if err != nil {
+				return nil, fmt.Errorf("OIDC discovery %s: %w", c.ID, err)
+			}
+		}
+		for _, aud := range c.Audiences {
+			vcfg := c.forAudience(aud)
+			var verifier *oidc.IDTokenVerifier
+			if provider != nil {
+				verifier = provider.Verifier(&oidc.Config{ClientID: aud})
+			} else {
+				verifier = oidc.NewVerifier(c.Issuer, keySet, &oidc.Config{ClientID: aud})
+			}
+			a.issuers = append(a.issuers, verifiedIssuer{config: vcfg, verifier: verifier})
+		}
+	}
+	return a, nil
+}
+func (a *Auth) VerifyFor(ctx context.Context, raw, usage string) (*VerifiedIdentity, error) {
+	if strings.Count(raw, ".") != 2 {
+		return nil, errors.New("invalid OIDC JWT")
+	}
+	for _, i := range a.issuers {
+		if i.config.Usage != usage {
+			continue
+		}
+		verified, err := i.verifier.Verify(ctx, raw)
+		if err != nil {
+			continue
+		}
+		if i.config.Issuer == actionsIssuer && len(verified.Audience) != 1 {
+			continue
+		}
+		claims := map[string]any{}
+		if err := verified.Claims(&claims); err != nil {
+			return nil, errors.New("invalid claims")
+		}
+		return &VerifiedIdentity{Expires: verified.Expiry, IssuerID: i.config.ID, Claims: claims}, nil
+	}
+	return nil, errors.New("OIDC JWT not valid for requested domain")
+}
+func (a *Auth) Verify(ctx context.Context, raw string) (*VerifiedIdentity, error) {
+	return a.VerifyFor(ctx, raw, "oci")
+}
+func (a *Auth) matched(ctx context.Context, ident *VerifiedIdentity) map[string]bool {
+	result := map[string]bool{}
+	if ident == nil {
+		return result
+	}
+	for _, p := range a.principals {
+		if p.cfg.Issuer != ident.IssuerID || !p.cfg.Actions.matches(ident.Claims) {
+			continue
+		}
+		out, _, err := p.program.ContextEval(ctx, map[string]any{"claims": ident.Claims})
+		if err == nil && out.Value() == true {
+			result[p.cfg.ID] = true
+		}
+	}
+	return result
+}
+func (a *Auth) Allowed(ctx context.Context, ident *VerifiedIdentity, repo, action string) bool {
+	matched := a.matched(ctx, ident)
+	for _, g := range a.grants {
+		if !matched[g.Principal] || g.OCI == nil {
+			continue
+		}
+		if !contains(g.OCI.Actions, action) {
+			continue
+		}
+		for _, p := range g.OCI.Repositories {
+			ok, _ := path.Match(p, repo)
+			if ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+func (a *Auth) AllowedGitHub(ctx context.Context, ident *VerifiedIdentity, req domain.TokenRequest) bool {
+	matched := a.matched(ctx, ident)
+	grants := []domain.Grant{}
+	for _, g := range a.grants {
+		if matched[g.Principal] && g.GitHub != nil {
+			grants = append(grants, *g.GitHub)
+		}
+	}
+	return domain.Covers(grants, req)
+}
+func (a *Auth) PrincipalIDs(ctx context.Context, ident *VerifiedIdentity) []string {
+	matched := a.matched(ctx, ident)
+	result := []string{}
+	for k := range matched {
+		result = append(result, k)
+	}
+	return result
+}
+func contains(ss []string, s string) bool {
+	for _, v := range ss {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+var repoRx = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]*$`)
+
+type Operation struct {
+	Repo, Action, MountFrom string
+	Root                    bool
+}
+
+func ParseOperation(method, rawPath string) (Operation, error) {
+	if method != "GET" && method != "HEAD" && method != "POST" && method != "PATCH" && method != "PUT" {
+		return Operation{}, errors.New("method denied")
+	}
+	parts := strings.SplitN(rawPath, "?", 2)
+	p := parts[0]
+	if p == "/v2/" && (method == "GET" || method == "HEAD") {
+		return Operation{Root: true}, nil
+	}
+	if !strings.HasPrefix(p, "/v2/") || strings.Contains(p, "%") {
+		return Operation{}, errors.New("invalid path")
+	}
+	p = strings.TrimPrefix(p, "/v2/")
+	var repo string
+	switch {
+	case strings.HasSuffix(p, "/tags/list") && (method == "GET" || method == "HEAD"):
+		repo = strings.TrimSuffix(p, "/tags/list")
+	case strings.Contains(p, "/manifests/"):
+		repo = p[:strings.LastIndex(p, "/manifests/")]
+	case strings.Contains(p, "/referrers/") && (method == "GET" || method == "HEAD"):
+		repo = p[:strings.LastIndex(p, "/referrers/")]
+	case strings.Contains(p, "/blobs/uploads/"):
+		repo = p[:strings.LastIndex(p, "/blobs/uploads/")]
+	case strings.Contains(p, "/blobs/"):
+		repo = p[:strings.LastIndex(p, "/blobs/")]
+	default:
+		return Operation{}, errors.New("unsupported OCI endpoint")
+	}
+	if !repoRx.MatchString(repo) || strings.Contains(repo, "..") || strings.Contains(repo, "//") || strings.HasSuffix(repo, "/") {
+		return Operation{}, errors.New("invalid repository name")
+	}
+	action := pullAction
+	if method == "POST" || method == "PUT" || method == "PATCH" || strings.Contains(p, "/blobs/uploads/") {
+		action = pushAction
+	}
+	op := Operation{Repo: repo, Action: action}
+	if method == "POST" && strings.HasSuffix(p, "/blobs/uploads/") && len(parts) == 2 {
+		q, err := url.ParseQuery(parts[1])
+		if err != nil {
+			return Operation{}, err
+		}
+		from := q.Get("from")
+		if from != "" {
+			if !repoRx.MatchString(from) || strings.Contains(from, "..") || strings.Contains(from, "//") {
+				return Operation{}, errors.New("invalid mount source")
+			}
+			op.MountFrom = from
+		}
+	}
+	return op, nil
+}
+
+// HasSTS reports whether the validated policy enables the GitHub STS audience.
+func (a *Auth) HasSTS() bool {
+	for _, i := range a.issuers {
+		if i.config.Usage == githubUsage {
+			return true
+		}
+	}
+	return false
+}
+
+func validateIssuers(issuers []IssuerConfig) (map[string]IssuerConfig, error) {
+	idmap := map[string]IssuerConfig{}
+	audienceUsage := map[string]string{}
+	for _, c := range issuers {
+		if (c.Issuer == actionsIssuer) != (c.Usage == actionsUsage) || (c.Usage == actionsUsage && c.JWKSURI != "") {
+			return nil, errors.New("GitHub Actions requires dedicated usage and issuer discovery")
+		}
+		if c.ID == "" || c.Issuer == "" || len(c.Audiences) == 0 || (c.Usage != "oci" && c.Usage != githubUsage && c.Usage != actionsUsage) {
+			return nil, errors.New("invalid issuer configuration")
+		}
+		if c.JWKSURI != "" {
+			jwksURL, err := url.Parse(c.JWKSURI)
+			if err != nil || jwksURL.Scheme != httpsScheme || jwksURL.Hostname() == "" || jwksURL.User != nil || jwksURL.Fragment != "" || jwksURL.RawQuery != "" {
+				return nil, fmt.Errorf("issuer %q has invalid HTTPS jwksUri", c.ID)
+			}
+		}
+		if _, ok := idmap[c.ID]; ok {
+			return nil, fmt.Errorf("duplicate issuer %q", c.ID)
+		}
+		audienceSeen := map[string]bool{}
+		for _, aud := range c.Audiences {
+			if (c.Usage == actionsUsage && actionsDomains[aud] == "") || aud == "" || audienceSeen[aud] {
+				return nil, errors.New("missing or duplicate audience")
+			}
+			key := c.Issuer + ":" + aud
+			if usage, ok := audienceUsage[key]; ok && usage != c.Usage {
+				return nil, errors.New("OCI and STS must have distinct issuer/audience pairs")
+			}
+			audienceUsage[key] = c.Usage
+			audienceSeen[aud] = true
+		}
+		idmap[c.ID] = c
+	}
+	return idmap, nil
+}
+
+func (g GrantConfig) validateLegacyGrant() error {
+	if g.OCI != nil {
+		if len(g.OCI.Repositories) == 0 || len(g.OCI.Actions) == 0 {
+			return errors.New("empty OCI grant")
+		}
+		for _, p := range g.OCI.Repositories {
+			if p == "" {
+				return errors.New("empty OCI pattern")
+			}
+			if _, err := path.Match(p, "sphr2k/test"); err != nil {
+				return err
+			}
+		}
+		for _, action := range g.OCI.Actions {
+			if action != pullAction && action != pushAction {
+				return errors.New("unknown OCI action")
+			}
+		}
+	}
+	if g.GitHub != nil {
+		if err := domain.ValidateScope(g.GitHub.Scope, true); err != nil {
+			return fmt.Errorf("grant: %w", err)
+		}
+		if len(g.GitHub.Permissions.Repository)+len(g.GitHub.Permissions.Organization) == 0 {
+			return errors.New("empty GitHub grant permissions")
+		}
+		if err := domain.ValidatePermissions(g.GitHub.Permissions); err != nil {
+			return err
+		}
+	}
+	return nil
+}

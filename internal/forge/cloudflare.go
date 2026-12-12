@@ -1,0 +1,289 @@
+package forge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"regexp"
+	"sync"
+	"time"
+
+	"github.com/sphr2k/forge/internal/forge/cloudflare"
+)
+
+const (
+	apiPath = "/v1/sts/cloudflare/token"
+	r2Path  = "/v1/sts/cloudflare/r2"
+)
+
+type CloudflareConfig struct {
+	Account         string        `yaml:"account"`
+	DefaultTTL      time.Duration `yaml:"defaultTTL"`
+	MaxTTL          time.Duration `yaml:"maxTTL"`
+	CleanupInterval time.Duration `yaml:"cleanupInterval"`
+	TokenBudget     int           `yaml:"tokenBudget"`
+	Concurrent      int           `yaml:"concurrent"`
+	PerMinute       int           `yaml:"perMinute"`
+}
+
+func (c *CloudflareConfig) validate() error {
+	if c.DefaultTTL == 0 {
+		c.DefaultTTL = 15 * time.Minute
+	}
+	if c.MaxTTL == 0 {
+		c.MaxTTL = time.Hour
+	}
+	if c.CleanupInterval == 0 {
+		c.CleanupInterval = 5 * time.Minute
+	}
+	if c.TokenBudget == 0 {
+		c.TokenBudget = 100
+	}
+	if c.Concurrent == 0 {
+		c.Concurrent = 8
+	}
+	if c.PerMinute == 0 {
+		c.PerMinute = 20
+	}
+	if !regexp.MustCompile("^[0-9a-f]{32}$").MatchString(c.Account) ||
+		c.DefaultTTL < time.Second || c.DefaultTTL > c.MaxTTL || c.DefaultTTL%time.Second != 0 ||
+		c.MaxTTL > 24*time.Hour || c.CleanupInterval < time.Second || c.TokenBudget < 1 ||
+		c.Concurrent < 1 || c.Concurrent > 1024 || c.PerMinute < 1 {
+		return errors.New("invalid Cloudflare account or limits")
+	}
+	return nil
+}
+
+type CloudflareGrant struct {
+	API *cloudflare.APIGrant `yaml:"api,omitempty"`
+	R2  *cloudflare.R2Grant  `yaml:"r2,omitempty"`
+}
+
+func (g GrantConfig) validateDomain(issuer IssuerConfig, cfg *CloudflareConfig) error {
+	if issuer.ID == "" || g.Cloudflare != nil && (g.GitHub != nil || g.OCI != nil) {
+		return errors.New("grant requires declared principal and exactly one typed resource domain")
+	}
+	if cf := g.Cloudflare; cf != nil {
+		if cfg == nil || (cf.API == nil) == (cf.R2 == nil) {
+			return errors.New("expected configured Cloudflare account and one credential type")
+		}
+		if cf.API != nil && issuer.allows(apiUsage) {
+			return cf.API.Validate()
+		}
+		if cf.R2 != nil && issuer.allows(r2Usage) {
+			return cf.R2.Validate()
+		}
+	} else if (g.OCI != nil) != (g.GitHub != nil) && (g.OCI != nil && issuer.allows("oci") || g.GitHub != nil && issuer.allows(githubUsage)) {
+		return nil
+	}
+	return errors.New("grant and principal issuer usage mismatch")
+}
+
+type apiIssuer interface {
+	Issue(context.Context, []cloudflare.APIGrant, time.Duration) (any, error)
+}
+type cloudflareBroker struct {
+	api      apiIssuer
+	r2       *cloudflare.R2
+	capacity chan struct{}
+	mu       sync.Mutex
+	reset    time.Time
+	counts   map[string]int
+}
+
+// ConfigureCloudflare runs before the public listener starts. Each root is
+// required only when at least one grant enables that credential type.
+func (h *STSHandler) ConfigureCloudflare(ctx context.Context) error {
+	cfg := h.auth.cloudflare
+	if cfg == nil {
+		return nil
+	}
+	b := &cloudflareBroker{capacity: make(chan struct{}, cfg.Concurrent)}
+	for _, g := range h.auth.grants {
+		if g.Cloudflare == nil {
+			continue
+		}
+		var err error
+		if g.Cloudflare.API != nil && b.api == nil {
+			b.api, err = cloudflare.NewAPI(ctx, cfg.Account, os.Getenv("CLOUDFLARE_PROVISIONER_TOKEN"), cfg.TokenBudget, cfg.CleanupInterval, h.log)
+		}
+		if g.Cloudflare.R2 != nil && b.r2 == nil {
+			b.r2, err = cloudflare.NewR2(cfg.Account, os.Getenv("R2_ACCESS_KEY_ID"), os.Getenv("R2_SECRET_ACCESS_KEY"))
+		}
+		if err != nil {
+			return err
+		}
+	}
+	h.cf = b
+	return nil
+}
+
+func (b *cloudflareBroker) allow(ids []string, limit int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if now := time.Now(); !now.Before(b.reset) {
+		b.reset = now.Add(time.Minute)
+		b.counts = make(map[string]int)
+	}
+	for _, id := range ids {
+		if b.counts[id] >= limit {
+			return false
+		}
+	}
+	for _, id := range ids {
+		b.counts[id]++
+	}
+	return true
+}
+
+type exchangeRequest struct {
+	Account string                `json:"account"`
+	TTL     *int64                `json:"ttl_seconds"`
+	API     []cloudflare.APIGrant `json:"api"`
+	R2      *cloudflare.R2Grant   `json:"r2"`
+}
+
+func (q *exchangeRequest) decode(w http.ResponseWriter, r *http.Request, cfg *CloudflareConfig, usage string) (time.Duration, bool) {
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" || len(r.Header.Values("Content-Type")) != 1 {
+		return 0, false
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536))
+	d.DisallowUnknownFields()
+	if d.Decode(q) != nil || d.Decode(new(any)) != io.EOF || q.Account != cfg.Account {
+		return 0, false
+	}
+	ttl := cfg.DefaultTTL
+	if q.TTL != nil {
+		if *q.TTL <= 0 || *q.TTL > int64(cfg.MaxTTL/time.Second) {
+			return 0, false
+		}
+		ttl = time.Duration(*q.TTL) * time.Second
+	}
+	if usage == r2Usage {
+		return ttl, q.API == nil && q.R2 != nil && q.R2.Validate() == nil
+	}
+	if q.R2 != nil || len(q.API) == 0 {
+		return 0, false
+	}
+	for _, g := range q.API {
+		if g.Validate() != nil {
+			return 0, false
+		}
+	}
+	return ttl, true
+}
+
+func (a *Auth) coversCloudflare(ids []string, q exchangeRequest) bool {
+	var api []cloudflare.APIGrant
+	var r2 []cloudflare.R2Grant
+	for _, g := range a.grants {
+		if g.Cloudflare == nil || !contains(ids, g.Principal) {
+			continue
+		}
+		if g.Cloudflare.API != nil {
+			api = append(api, *g.Cloudflare.API)
+		}
+		if g.Cloudflare.R2 != nil {
+			r2 = append(r2, *g.Cloudflare.R2)
+		}
+	}
+	if q.R2 != nil {
+		return cloudflare.CoversR2(r2, *q.R2)
+	}
+	return cloudflare.CoversAPI(api, q.API)
+}
+
+func (h *STSHandler) exchangeCloudflare(w http.ResponseWriter, r *http.Request) {
+	b := h.cf
+	usage := apiUsage
+	if r.URL.Path == r2Path {
+		usage = r2Usage
+	}
+	if r.Method != http.MethodPost || b == nil || usage == apiUsage && b.api == nil || usage == r2Usage && b.r2 == nil {
+		errorJSON(w, 404, "invalid_request")
+		return
+	}
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	var ids []string
+	var authorized *exchangeRequest
+	outcome := "delivery_failed"
+	defer func() {
+		h.log.Info("audit", "event", "forge.cloudflare.exchange", "request_id", requestID(), "domain", usage, "principals", ids, "authorized", authorized, "outcome", outcome, "duration_ms", time.Since(started).Milliseconds())
+	}()
+	fail := func(status int, code string) {
+		outcome = code
+		if status == 429 {
+			w.Header().Set("Retry-After", "60")
+		}
+		errorJSON(w, status, code)
+	}
+	raw, ok := tokenFromHeader(r.Header)
+	if !ok {
+		fail(401, "invalid_identity")
+		return
+	}
+	deadline := started.Add(20 * time.Second)
+	controller := http.NewResponseController(w)
+	if err := controller.SetReadDeadline(deadline); err == nil {
+		defer func() { _ = controller.SetReadDeadline(time.Time{}) }()
+	}
+	var q exchangeRequest
+	ttl, valid := q.decode(w, r, h.auth.cloudflare, usage)
+	if !valid {
+		fail(400, "invalid_request")
+		return
+	}
+	ident, err := h.auth.VerifyFor(ctx, raw, usage)
+	if err != nil {
+		fail(401, "invalid_identity")
+		return
+	}
+	ids = h.auth.PrincipalIDs(ctx, ident)
+	ctx, expire := context.WithDeadline(ctx, ident.Expires)
+	defer expire()
+	if !h.auth.coversCloudflare(ids, q) {
+		fail(403, "permission_denied")
+		return
+	}
+	authorized = &q
+	select {
+	case b.capacity <- struct{}{}:
+		defer func() { <-b.capacity }()
+	default:
+		fail(429, "rate_limited")
+		return
+	}
+	if !b.allow(ids, h.auth.cloudflare.PerMinute) {
+		fail(429, "rate_limited")
+		return
+	}
+	if ctx.Err() != nil {
+		fail(401, "invalid_identity")
+		return
+	}
+	var issued any
+	if usage == apiUsage {
+		issued, err = b.api.Issue(ctx, q.API, ttl)
+	} else {
+		issued, err = b.r2.Issue(*q.R2, ttl)
+	}
+	if errors.Is(err, cloudflare.ErrLimited) {
+		fail(429, "rate_limited")
+		return
+	}
+	if err != nil || issued == nil {
+		fail(502, "cloudflare_upstream_error")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if json.NewEncoder(w).Encode(issued) == nil {
+		outcome = "allowed"
+	}
+}

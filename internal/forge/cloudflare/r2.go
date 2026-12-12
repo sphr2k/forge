@@ -1,0 +1,139 @@
+package cloudflare
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+type R2Grant struct {
+	Bucket  string   `yaml:"bucket" json:"bucket"`
+	Prefix  string   `yaml:"prefix" json:"prefix"`
+	Actions []string `yaml:"actions" json:"actions"`
+}
+
+var (
+	r2Bucket  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
+	r2Segment = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	r2Account = regexp.MustCompile(`^[a-f0-9]{32}$`)
+)
+
+func (g R2Grant) Validate() error {
+	if !r2Bucket.MatchString(g.Bucket) {
+		return errors.New("invalid R2 bucket")
+	}
+	// R2 matches byte prefixes. Require a directory boundary so that a grant
+	// for one tenant cannot also match a sibling with a longer name.
+	prefix, ok := strings.CutSuffix(g.Prefix, "/")
+	if !ok || len(g.Prefix) > 1024 {
+		return errors.New("invalid R2 directory prefix")
+	}
+	for part := range strings.SplitSeq(prefix, "/") {
+		if part == "." || part == ".." || !r2Segment.MatchString(part) {
+			return errors.New("invalid R2 prefix segment")
+		}
+	}
+	if len(g.Actions) == 0 {
+		return errors.New("missing R2 actions")
+	}
+	// https://developers.cloudflare.com/r2/api/s3/temporary-credentials/
+	for i, action := range g.Actions {
+		switch action {
+		case "HeadObject", "GetObject", "GetBucketLocation", "ListObjectsV1", "ListObjectsV2", "ListMultipartUploads", "ListParts",
+			"PutObject", "DeleteObject", "DeleteObjects", "CopyObject",
+			"CreateMultipartUpload", "UploadPart", "UploadPartCopy", "AbortMultipartUpload", "CompleteMultipartUpload":
+		default:
+			return errors.New("invalid R2 action")
+		}
+		if slices.Contains(g.Actions[:i], action) {
+			return errors.New("duplicate R2 action")
+		}
+	}
+	return nil
+}
+
+// CoversR2 combines actions only from grants covering the entire requested path.
+func CoversR2(grants []R2Grant, requested R2Grant) bool {
+	if requested.Validate() != nil {
+		return false
+	}
+	missing := make(map[string]bool, len(requested.Actions))
+	for _, action := range requested.Actions {
+		missing[action] = true
+	}
+	for _, g := range grants {
+		if requested.Bucket != g.Bucket || !strings.HasPrefix(requested.Prefix, g.Prefix) || g.Validate() != nil {
+			continue
+		}
+		for _, action := range g.Actions {
+			delete(missing, action)
+		}
+		if len(missing) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+type R2 struct {
+	accountID, accessKeyID, secretAccessKey string
+	now                                     func() time.Time
+}
+
+func NewR2(accountID, accessKeyID, secretAccessKey string) (*R2, error) {
+	if !r2Account.MatchString(accountID) || accessKeyID == "" || secretAccessKey == "" || strings.ContainsAny(accessKeyID+secretAccessKey, " \r\n\t") {
+		return nil, errors.New("invalid R2 parent credentials")
+	}
+	return &R2{accountID: accountID, accessKeyID: accessKeyID, secretAccessKey: secretAccessKey, now: time.Now}, nil
+}
+
+type r2Credentials struct {
+	AccessKeyID     string    `json:"access_key_id"`
+	SecretAccessKey string    `json:"secret_access_key"`
+	SessionToken    string    `json:"session_token"`
+	ExpiresAt       time.Time `json:"expires_at"`
+}
+
+// Issue signs an already authorized request for the global R2 endpoint.
+// https://developers.cloudflare.com/r2/examples/authenticate-r2-temp-credentials/
+func (r *R2) Issue(requested R2Grant, ttl time.Duration) (any, error) {
+	if r == nil || r.now == nil {
+		return nil, errors.New("R2 issuer unavailable")
+	}
+	if err := requested.Validate(); err != nil {
+		return nil, err
+	}
+	if ttl < time.Second || ttl%time.Second != 0 {
+		return nil, errors.New("invalid R2 lifetime")
+	}
+	now := r.now().UTC().Truncate(time.Second)
+	expires := now.Add(ttl)
+	claims, err := json.Marshal(map[string]any{
+		"sub": r.accountID, "iss": r.accessKeyID, "aud": r.accountID + ".r2.cloudflarestorage.com",
+		"iat": now.Unix(), "exp": expires.Unix(),
+		"bucket": requested.Bucket, "actions": requested.Actions,
+		"paths": map[string][]string{"prefixPaths": {requested.Prefix}, "objectPaths": {}},
+	})
+	if err != nil {
+		return nil, errors.New("cannot encode R2 claims")
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	input := encode([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." + encode(claims)
+	mac := hmac.New(sha256.New, []byte(r.secretAccessKey))
+	mac.Write([]byte(input))
+	signed := input + "." + encode(mac.Sum(nil))
+	digest := sha256.Sum256([]byte(signed))
+	return r2Credentials{
+		AccessKeyID:     r.accessKeyID,
+		SecretAccessKey: hex.EncodeToString(digest[:]),
+		SessionToken:    base64.StdEncoding.EncodeToString([]byte("jwt/" + signed)),
+		ExpiresAt:       expires,
+	}, nil
+}
