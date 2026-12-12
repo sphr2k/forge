@@ -147,6 +147,22 @@ func TestCloudflareR2StateExchange(t *testing.T) {
 		}
 	}
 	send(t, longBody, http.StatusOK, 3600)
+	// A second grant cannot lend actions to the grant carrying a longer lifetime.
+	for i := range a.grants {
+		if cf := a.grants[i].Cloudflare; cf != nil && cf.R2 != nil {
+			ordinary := *a.grants[i].Cloudflare.R2
+			ordinary.Actions = []string{"PutObject"}
+			cf.R2.Actions = []string{"GetObject"}
+			a.grants = append(a.grants, GrantConfig{
+				Principal:  a.grants[i].Principal,
+				Cloudflare: &CloudflareGrant{R2: &ordinary},
+			})
+			break
+		}
+	}
+	combined := strings.Replace(longBody, `"GetObject"`, `"GetObject","PutObject"`, 1)
+	send(t, combined, http.StatusForbidden, 0)
+	send(t, strings.Replace(combined, "3600", "300", 1), http.StatusOK, 300)
 	// Lack of an opt-in cannot be inferred from a longer legacy maxTTL.
 	for i := range a.grants {
 		if a.grants[i].Cloudflare != nil {
