@@ -28,7 +28,7 @@ func r2FromToken(ctx context.Context, account, token string, transport http.Roun
 		return nil, err
 	}
 	if response.Result.Status != "active" || !apiID.MatchString(response.Result.ID) {
-		return nil, errors.New("Cloudflare account token is inactive or missing a valid ID")
+		return nil, errors.New("inactive Cloudflare account token or invalid token ID")
 	}
 	sum := sha256.Sum256([]byte(token))
 	return NewR2(account, response.Result.ID, hex.EncodeToString(sum[:]))
