@@ -19,6 +19,11 @@ type R2Grant struct {
 	Actions []string `yaml:"actions" json:"actions"`
 }
 
+const (
+	R2MaxTTL      = 5 * time.Minute
+	R2StateMaxTTL = time.Hour
+)
+
 var (
 	r2Bucket  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
 	r2Segment = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -54,6 +59,22 @@ func (g R2Grant) Validate() error {
 		}
 		if slices.Contains(g.Actions[:i], action) {
 			return errors.New("duplicate R2 action")
+		}
+	}
+	return nil
+}
+
+// ValidateState restricts extended sessions to the object operations used for
+// state and its S3 lock file. Each operation has one prefix-scoped object key.
+func (g R2Grant) ValidateState() error {
+	if err := g.Validate(); err != nil {
+		return err
+	}
+	for _, action := range g.Actions {
+		switch action {
+		case "HeadObject", "GetObject", "PutObject", "DeleteObject":
+		default:
+			return errors.New("invalid R2 state action")
 		}
 	}
 	return nil
@@ -104,6 +125,25 @@ type r2Credentials struct {
 // Issue signs an already authorized request for the global R2 endpoint.
 // https://developers.cloudflare.com/r2/examples/authenticate-r2-temp-credentials/
 func (r *R2) Issue(requested R2Grant, ttl time.Duration) (any, error) {
+	if ttl > R2MaxTTL {
+		return nil, errors.New("invalid R2 lifetime")
+	}
+	return r.issue(requested, ttl)
+}
+
+// IssueState requires prior authorization for the request's exact bucket,
+// prefix, actions and lifetime under a single state grant.
+func (r *R2) IssueState(requested R2Grant, ttl time.Duration) (any, error) {
+	if ttl <= R2MaxTTL || ttl > R2StateMaxTTL {
+		return nil, errors.New("invalid R2 state lifetime")
+	}
+	if err := requested.ValidateState(); err != nil {
+		return nil, err
+	}
+	return r.issue(requested, ttl)
+}
+
+func (r *R2) issue(requested R2Grant, ttl time.Duration) (any, error) {
 	if r == nil || r.now == nil {
 		return nil, errors.New("R2 issuer unavailable")
 	}

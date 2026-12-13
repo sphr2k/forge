@@ -21,6 +21,7 @@ under independent review. Enable only the audiences the workflow needs.
 | Audience | Method and path | Result |
 | --- | --- | --- |
 | forge-github | POST /v1/sts/github/token | GitHub installation token |
+| forge-doppler | POST /v1/sts/doppler/token | token, expires_at |
 | forge-oci | Registry operations under /v2/ | Authorized GHCR proxy |
 | forge-cloudflare-api | POST /v1/sts/cloudflare/token | token, expires_at |
 | forge-cloudflare-r2 | POST /v1/sts/cloudflare/r2 | access_key_id, secret_access_key, session_token, expires_at |
@@ -34,20 +35,93 @@ Use the returned expiry to plan a new exchange for long jobs.
 
 The Actions issuer uses discovery and a single audience per JWT. All
 principals require the configured owner and repository IDs, repository,
-exact protected branch, event (push or workflow_dispatch), workflow
-filename and CEL condition. Set environment to require a named environment.
+exact branch, event, workflow filename and CEL condition. Set environment to require a named environment.
 For reusable workflows add `reusable` with the full
 `owner/repo/.github/workflows/file.yml@<40-character-commit-sha>` and
 call that exact revision. Both caller and job workflow must match.
-A missing protection claim fails closed. Validate claims on the actual
-consumer before activation.
+By default, the branch must be protected. A missing protection claim
+fails closed in this mode. Validate claims on the actual consumer before
+activation.
+
+For a private repository without branch protection, an independently reviewed
+policy may set `actions.commit` to a full lowercase Git commit SHA. Only
+`workflow_dispatch` is eligible. Both `sha` and `workflow_sha` must match
+that pin, in addition to the repository, workflow and branch checks.
+Every commit change requires another policy review. Use this mode separately from private-main.
+
+An alternative for private main is the following fragment inside an
+existing Actions binding with exact owner, repository and caller fields.
+
+```yaml
+mode: private-main
+ref: refs/heads/main
+event: schedule
+runnerEnvironments: [github-hosted]
+reusable: example/ci/.github/workflows/shared.yml@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+```
+
+This mode accepts an unprotected ref only with signed private visibility
+and the exact reusable workflow path and SHA. It trusts caller content.
+The pin cannot establish review of checked-out code or supplied inputs.
+
+Choose one event per principal. A schedule is opt-in and permits GitHub
+grants only. Use a separate principal for push or workflow_dispatch.
+Both schedule and private-main require an explicit runner list. Only
+`[github-hosted]` is supported here. The signed
+[runner_environment claim](https://docs.github.com/en/actions/reference/security/oidc)
+cannot distinguish individual self-hosted runner pools. Existing bindings
+without the list retain their CEL conditions.
+
+## Doppler exchange
+
+See the [isolated policy example](doppler.example.yaml). The request
+contains only the exact project identifier and config name.
+
+```json
+{"project":"sample","config":"dev"}
+```
+
+The broker requests [read-only service tokens](https://docs.doppler.com/reference/service_tokens-create)
+with Unix expiry. Policy sets a whole-second TTL of 1–300 seconds.
+Requests cannot change access or lifetime. The response includes the
+fresh token and its UTC expiry. A service token may expose workplace
+metadata, project config and environment names, and config logs.
+Keep unrelated trust domains in separate projects.
+
+Only a configured Doppler broker needs `DOPPLER_ISSUER_TOKEN` and
+`DOPPLER_STATE_FILE`. Confine the issuer to the broker. Its permissions
+can exceed all delegated grants. Use a private, persistent writable
+directory with file locking and atomic rename. All issuers for a workplace
+must use the same ledger and its adjacent `.lock` file. Persist both together. Independent disks
+do not coordinate.
+The ledger stores reservation names, deadlines and cooldowns without
+credentials. Reserve before issuing and keep ambiguous reservations
+through expiry plus 30 seconds. A reported missing expiry holds a slot
+until manual reconciliation. After storage loss, stop issuance
+and reconcile outstanding tokens before initializing a replacement.
+
+Set `tokenBudget` (1–49) below the [workplace limit](https://docs.doppler.com/docs/platform-limits)
+after allowing for other clients and operational headroom. A full budget,
+quota rejection or upstream throttle returns 429. Respect Retry-After.
+Do not retry ambiguous issuance automatically. Audit outcomes identify
+the authorized scope without logging denied input, upstream bodies or tokens.
+
+To rotate, suspend issuance, replace the issuer through the independent
+secret authority, preserve the ledger and revoke the old issuer. Remove
+grants to stop new exchanges. Revoke outstanding service tokens separately
+or wait for expiry. Reconcile any unexpectedly non-expiring token manually.
+Before activation, separately authorize a disposable project test for
+exact response fields, own-config reads, sibling and foreign config denial,
+write denial, expiry and revocation. Never use production secrets as fixtures.
 
 ## Cloudflare exchanges
 
 A single account is configured. Each request must name it. Optional
-`ttl_seconds` is a positive integer bounded by maxTTL. Policy durations
-use Go syntax. The default lifetime is 15 minutes, maximum one hour,
-with a 24-hour configuration ceiling. Times in responses are UTC RFC3339.
+`ttl_seconds` is a positive integer. Policy durations use Go syntax.
+REST defaults to 15 minutes with a one-hour maximum and a 24-hour
+configuration ceiling. Ordinary R2 sessions are capped at five minutes.
+See [Cloudflare scope and state grants](cloudflare.md) for the opt-in
+state exception. Times in responses are UTC RFC3339.
 
 REST example for the fixture:
 
@@ -90,10 +164,3 @@ Retry-After. A failed create may still have consumed quota. Do not retry
 ambiguous writes automatically. Periodic cleanup deletes only expired
 tokens with verified ownership. Watch structured audit outcomes, inventory
 and cleanup failures. Removing a grant does not revoke a delivered token.
-
-For a private repository without branch protection, an independently reviewed
-policy may set `actions.commit` to a full lowercase Git commit SHA. Only
-`workflow_dispatch` is eligible. Both `sha` and `workflow_sha` must match
-that pin, in addition to the repository, workflow and branch checks.
-Every commit change requires another policy review. Omitting the pin keeps
-the protected-ref requirement.

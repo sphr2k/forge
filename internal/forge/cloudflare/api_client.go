@@ -84,16 +84,21 @@ func (a *API) loadGroups(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	a.groups = make(map[string]string)
+	a.groups = make(map[apiGroupKey]string)
 	for _, g := range groups {
-		scope, ok := apiScopes[g.Name]
-		if !ok || !g.Selectable || !slices.Contains(g.Scopes, scope) {
+		if !g.Selectable {
 			continue
 		}
-		if !apiID.MatchString(g.ID) || a.groups[g.Name] != "" {
-			return errAPI
+		for _, scope := range apiScopes[g.Name] {
+			if !slices.Contains(g.Scopes, scope) {
+				continue
+			}
+			key := apiGroupKey{g.Name, scope}
+			if !apiID.MatchString(g.ID) || a.groups[key] != "" {
+				return errAPI
+			}
+			a.groups[key] = g.ID
 		}
-		a.groups[g.Name] = g.ID
 	}
 	if len(a.groups) == 0 {
 		return errAPI
