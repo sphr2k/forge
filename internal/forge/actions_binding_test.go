@@ -115,12 +115,19 @@ func TestPrivateMainActionsPolicy(t *testing.T) {
 		{"event: push", "event: workflow_dispatch\n      commit: " + testReusableSHA},
 		{testRunnerRule, ""},
 		{testRunnerRule, "      runnerEnvironments: []\n"},
-		{"[github-hosted]", "[self-hosted]"},
+		{"[github-hosted]", "[other]"},
 		{"[github-hosted]", "[github-hosted, self-hosted]"},
 	} {
 		if _, _, err := ParsePolicy([]byte(strings.Replace(policy, replacement[0], replacement[1], 1))); err == nil {
 			t.Errorf("accepted policy with %q replaced by %q", replacement[0], replacement[1])
 		}
+	}
+}
+
+func TestPrivateMainAcceptsOneSelfHostedRunnerClass(t *testing.T) {
+	policy := strings.Replace(privateMainPolicy(), "[github-hosted]", "[self-hosted]", 1)
+	if _, _, err := ParsePolicy([]byte(policy)); err != nil {
+		t.Fatalf("rejected a self-hosted private-main policy: %v", err)
 	}
 }
 

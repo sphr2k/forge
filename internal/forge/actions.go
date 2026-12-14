@@ -16,6 +16,7 @@ const (
 	manualEvent        = "workflow_dispatch"
 	scheduledEvent     = "schedule"
 	githubHostedRunner = "github-hosted"
+	selfHostedRunner   = "self-hosted"
 )
 
 // One Actions issuer may back several domains. The endpoint chooses the
@@ -78,9 +79,12 @@ func (b *ActionsBinding) validate(issuer IssuerConfig) error {
 		return nil
 	}
 	// GitHub's signed runner_environment identifies a class, and gives Forge
-	// no runner or runner-group identity to verify for self-hosted jobs.
-	if len(b.RunnerEnvironments) != 1 || b.RunnerEnvironments[0] != githubHostedRunner {
-		return errors.New("runnerEnvironments must list only github-hosted")
+	// no runner or runner-group identity to verify for self-hosted jobs. A
+	// policy that names self-hosted accepts every self-hosted runner of the
+	// repository.
+	if len(b.RunnerEnvironments) != 1 ||
+		(b.RunnerEnvironments[0] != githubHostedRunner && b.RunnerEnvironments[0] != selfHostedRunner) {
+		return errors.New("runnerEnvironments must list exactly one of github-hosted or self-hosted")
 	}
 	return nil
 }
