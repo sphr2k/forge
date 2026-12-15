@@ -10,7 +10,10 @@ initializes configured issuers and requires `PUBLIC_URL` and `GHCR_PAT`.
 `GHCR_USERNAME` defaults to oauth2. GitHub STS requires `GITHUB_APP_ID`
 and a private key in `GITHUB_APP_PRIVATE_KEY_B64` or `GITHUB_APP_PRIVATE_KEY`.
 Existing [OCI and STS policies](policy.example.yaml) require no Cloudflare
-credentials. Human Cloudflare OIDC issuers do not enable outbound grants.
+credentials. An identity issuer for people declares `usages` as a list, for
+example `[sts, cloudflare-r2, cloudflare-api, doppler]`, and may hold grants of
+those types. `oci` and `github-actions` stand alone in their own issuer. See
+[Cloudflare grants](cloudflare.md).
 
 ## GitHub Actions
 

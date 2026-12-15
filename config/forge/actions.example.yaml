@@ -11,7 +11,7 @@ cloudflare:
 issuers:
   - id: actions
     issuer: https://token.actions.githubusercontent.com
-    usage: github-actions
+    usages: [github-actions]
     audiences: [forge-github, forge-oci, forge-cloudflare-api, forge-cloudflare-r2]
 principals:
   - id: deploy
@@ -37,4 +37,4 @@ grants:
       api: {permissions: [Account Settings Read]}
   - principal: deploy
     cloudflare:
-      r2: {bucket: example-state, prefix: production/, actions: [GetObject]}
+      r2: {buckets: [example-state], prefix: production/, actions: [GetObject]}

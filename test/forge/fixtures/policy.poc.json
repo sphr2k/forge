@@ -7,7 +7,7 @@
       "audiences": [
         "oci-gateway"
       ],
-      "usage": "oci"
+      "usages": ["oci"]
     },
     {
       "id": "cloudflare-oci",
@@ -15,7 +15,7 @@
       "audiences": [
         "example-oci"
       ],
-      "usage": "oci"
+      "usages": ["oci"]
     }
   ],
   "principals": [

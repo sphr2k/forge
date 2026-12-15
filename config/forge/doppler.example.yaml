@@ -6,7 +6,7 @@ doppler:
 issuers:
   - id: actions
     issuer: https://token.actions.githubusercontent.com
-    usage: github-actions
+    usages: [github-actions]
     audiences: [forge-doppler]
 principals:
   - id: preview

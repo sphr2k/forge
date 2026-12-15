@@ -4,11 +4,11 @@ issuers:
   - id: example-oci
     issuer: https://example.invalid/oci
     audiences: [registry-audience]
-    usage: oci
+    usages: [oci]
   - id: example-sts
     issuer: https://example.invalid/sts
     audiences: [sts-audience]
-    usage: sts
+    usages: [sts]
 principals:
   - id: ci-read
     issuer: example-oci

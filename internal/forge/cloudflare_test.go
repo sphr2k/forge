@@ -19,14 +19,14 @@ import (
 )
 
 const statePolicyGrant = `r2:
-        bucket: example-state
+        buckets: [example-state]
         prefix: production/network/
         actions: [HeadObject, GetObject, PutObject, DeleteObject]
       r2StateMaxTTL: 45m`
 
 func statePolicy(t *testing.T, grant string) string {
 	t.Helper()
-	return strings.Replace(actionsExample(t), "r2: {bucket: example-state, prefix: production/, actions: [GetObject]}", grant, 1)
+	return strings.Replace(actionsExample(t), "r2: {buckets: [example-state], prefix: production/, actions: [GetObject]}", grant, 1)
 }
 
 func TestCloudflareStatePolicy(t *testing.T) {
@@ -176,24 +176,78 @@ func TestCloudflareR2StateExchange(t *testing.T) {
 	}
 }
 
-// An identity issuer with its own audience may hold R2 grants: one grant per bucket, no wildcard.
+// An R2 wildcard names every bucket of the account for one exact directory and actions. Only an identity
+// issuer for people may hold it, and it may not share a grant with named buckets.
+func TestCloudflareR2Wildcard(t *testing.T) {
+	cfg := &CloudflareConfig{Account: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	people := IssuerConfig{ID: "people", Issuer: "https://people.test", Audiences: []string{"r2-only"}, Usages: []string{"cloudflare-r2"}}
+	actions := IssuerConfig{ID: "actions", Issuer: actionsIssuer, Audiences: []string{"forge-cloudflare-r2"}, Usages: []string{actionsUsage}}
+	grant := func(buckets ...string) GrantConfig {
+		return GrantConfig{Principal: "owner", Cloudflare: &CloudflareGrant{R2: &cloudflare.R2Policy{Buckets: buckets, Prefix: "data/", Actions: []string{"GetObject"}}}}
+	}
+	if err := grant("*").validateDomain(people, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := grant("*").validateDomain(actions, cfg); err == nil {
+		t.Fatal("GitHub Actions issuer accepted an R2 wildcard")
+	}
+	if err := grant("*", "a-bucket").validateDomain(people, cfg); err == nil {
+		t.Fatal("wildcard shared a grant with a named bucket")
+	}
+	static := people
+	static.JWKSURI = "https://people.test/keys"
+	if err := grant("*").validateDomain(static, cfg); err == nil {
+		t.Fatal("issuer with a static JWKS accepted an R2 wildcard")
+	}
+	covering := []cloudflare.R2Grant{{Bucket: "*", Prefix: "data/", Actions: []string{"GetObject"}}}
+	if !cloudflare.CoversR2(covering, cloudflare.R2Grant{Bucket: "any-bucket", Prefix: "data/x/", Actions: []string{"GetObject"}}) {
+		t.Fatal("wildcard does not cover a named bucket")
+	}
+	if cloudflare.CoversR2(covering, cloudflare.R2Grant{Bucket: "*", Prefix: "data/", Actions: []string{"GetObject"}}) {
+		t.Fatal("wildcard accepted as a requested bucket")
+	}
+}
+
+// One identity issuer for people may hold grants of several credential types: one R2 grant per bucket,
+// or the R2 wildcard as its only bucket.
 func TestCloudflareR2IdentityIssuer(t *testing.T) {
 	const policy = `apiVersion: forge/v1
 cloudflare: {account: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, defaultTTL: 5m, maxTTL: 5m, cleanupInterval: 1m, tokenBudget: 10, concurrent: 2, perMinute: 100}
 issuers:
-  - {id: people, issuer: https://people.test, audiences: [r2-only], usage: cloudflare-r2}
+  - {id: people, issuer: https://people.test, audiences: [r2-only], usages: [sts, cloudflare-r2]}
 principals:
   - {id: owner, issuer: people, condition: "claims.email == 'owner@example.test'"}
+  - {id: operator, issuer: people, condition: "claims.email == 'operator@example.test'"}
 grants:
   - principal: owner
-    cloudflare:
-      r2: {bucket: first-bucket, prefix: data/, actions: [GetObject, PutObject]}
+    github:
+      scope: {owner: example, repositories: {selection: all}}
+      permissions: {repository: {contents: read}}
   - principal: owner
     cloudflare:
-      r2: {bucket: second-bucket, prefix: data/, actions: [GetObject]}
+      r2: {buckets: [first-bucket], prefix: data/, actions: [GetObject, PutObject]}
+  - principal: owner
+    cloudflare:
+      r2: {buckets: [second-bucket, fourth-bucket], prefix: data/, actions: [GetObject]}
+  - principal: operator
+    cloudflare:
+      r2: {buckets: ["*"], prefix: data/, actions: [GetObject]}
 `
-	if _, _, err := ParsePolicy([]byte(strings.Replace(policy, "bucket: second-bucket", `bucket: "*"`, 1))); err == nil {
-		t.Fatal("wildcard bucket was accepted")
+	for name, buckets := range map[string]string{
+		"mixed wildcard": `buckets: ["*", second-bucket]`, "duplicate": "buckets: [second-bucket, second-bucket]",
+		"old form": "bucket: second-bucket", "empty": "buckets: []",
+	} {
+		if _, _, err := ParsePolicy([]byte(strings.Replace(policy, "buckets: [second-bucket, fourth-bucket]", buckets, 1))); err == nil {
+			t.Fatalf("%s bucket list was accepted", name)
+		}
+	}
+	for name, usages := range map[string]string{
+		"oci in list": "usages: [sts, oci]", "duplicate": "usages: [sts, sts]", "unknown": "usages: [sts, other]",
+		"old form": "usage: sts", "empty": "usages: []", "missing r2": "usages: [sts]",
+	} {
+		if _, _, err := ParsePolicy([]byte(strings.Replace(policy, "usages: [sts, cloudflare-r2]", usages, 1))); err == nil {
+			t.Fatalf("%s was accepted", name)
+		}
 	}
 	a, issuers, err := ParsePolicy([]byte(policy))
 	if err != nil {
@@ -211,9 +265,18 @@ grants:
 		t.Fatal(err)
 	}
 	handler.cf = &cloudflareBroker{r2: r2, capacity: make(chan struct{}, 1)}
+	if !a.HasSTS() {
+		t.Fatal("identity issuer does not serve GitHub exchanges")
+	}
 	token := func(email, audience string) string {
 		return signClaims(t, key, map[string]any{"iss": "https://people.test", "aud": audience, "sub": "person",
 			"email": email, "exp": time.Now().Add(time.Minute).Unix(), "iat": time.Now().Unix()})
+	}
+	for usage, accepted := range map[string]bool{"sts": true, "cloudflare-r2": true, "cloudflare-api": false, "doppler": false, "oci": false} {
+		_, err := a.VerifyFor(t.Context(), token("owner@example.test", "r2-only"), usage)
+		if (err == nil) != accepted {
+			t.Fatalf("VerifyFor(%s) error = %v, want accepted %v", usage, err, accepted)
+		}
 	}
 	for _, tc := range []struct {
 		name, email, audience, bucket, actions string
@@ -221,10 +284,14 @@ grants:
 	}{
 		{"first bucket", "owner@example.test", "r2-only", "first-bucket", `["GetObject","PutObject"]`, 200},
 		{"second bucket", "owner@example.test", "r2-only", "second-bucket", `["GetObject"]`, 200},
+		{"listed bucket", "owner@example.test", "r2-only", "fourth-bucket", `["GetObject"]`, 200},
 		{"action outside grant", "owner@example.test", "r2-only", "second-bucket", `["PutObject"]`, 403},
 		{"ungranted bucket", "owner@example.test", "r2-only", "third-bucket", `["GetObject"]`, 403},
 		{"other person", "other@example.test", "r2-only", "first-bucket", `["GetObject"]`, 403},
 		{"other audience", "owner@example.test", "sts-only", "first-bucket", `["GetObject"]`, 401},
+		{"wildcard, any bucket", "operator@example.test", "r2-only", "third-bucket", `["GetObject"]`, 200},
+		{"wildcard, other action", "operator@example.test", "r2-only", "third-bucket", `["PutObject"]`, 403},
+		{"wildcard does not widen owner", "owner@example.test", "r2-only", "third-bucket", `["GetObject"]`, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := fmt.Sprintf(`{"account":%q,"r2":{"bucket":%q,"prefix":"data/","actions":%s}}`, a.cloudflare.Account, tc.bucket, tc.actions)

@@ -50,7 +50,7 @@ var (
 )
 
 func (b *ActionsBinding) validate(issuer IssuerConfig) error {
-	if issuer.Usage != actionsUsage {
+	if !issuer.actions() {
 		if b != nil {
 			return errors.New("actions binding requires GitHub Actions issuer")
 		}
@@ -116,9 +116,13 @@ func (b *ActionsBinding) matches(c map[string]any) bool {
 	return job == b.Reusable && c["job_workflow_sha"] == b.Reusable[len(b.Reusable)-40:]
 }
 
+func (c IssuerConfig) actions() bool {
+	return len(c.Usages) == 1 && c.Usages[0] == actionsUsage
+}
+
 func (c IssuerConfig) allows(usage string) bool {
-	if c.Usage != actionsUsage {
-		return c.Usage == usage
+	if !c.actions() {
+		return contains(c.Usages, usage)
 	}
 	for _, aud := range c.Audiences {
 		if actionsDomains[aud] == usage {
@@ -128,10 +132,30 @@ func (c IssuerConfig) allows(usage string) bool {
 	return false
 }
 
+// validUsage requires distinct known usages. OCI stands alone because registry tokens pass through
+// container clients, and GitHub Actions selects the credential type by audience.
+func (c IssuerConfig) validUsage() bool {
+	for i, usage := range c.Usages {
+		switch usage {
+		case "oci", actionsUsage:
+			if len(c.Usages) != 1 {
+				return false
+			}
+		case githubUsage, r2Usage, apiUsage, dopplerUsage:
+		default:
+			return false
+		}
+		if contains(c.Usages[:i], usage) {
+			return false
+		}
+	}
+	return len(c.Usages) > 0
+}
+
 func (c IssuerConfig) forAudience(aud string) IssuerConfig {
 	c.Audiences = []string{aud}
-	if c.Usage == actionsUsage {
-		c.Usage = actionsDomains[aud]
+	if c.actions() {
+		c.Usages = []string{actionsDomains[aud]}
 	}
 	return c
 }
