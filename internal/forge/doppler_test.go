@@ -77,7 +77,7 @@ func TestDopplerExchange(t *testing.T) {
 	}
 	keys := &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}}
 	c := issuers[0].forAudience("forge-doppler")
-	a.issuers = []verifiedIssuer{{c, oidc.NewVerifier(c.Issuer, keys, &oidc.Config{ClientID: c.Audiences[0]})}}
+	a.issuers = []verifiedIssuer{{config: c, verifier: oidc.NewVerifier(c.Issuer, keys, &oidc.Config{ClientID: c.Audiences[0]})}}
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
 	h := NewSTSHandler(a, nil, 1, logger)

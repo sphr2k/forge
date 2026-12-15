@@ -53,6 +53,26 @@ func tokenFromHeader(h http.Header) (string, bool) {
 	}
 	return p[1], true
 }
+
+// accessTokenHeader carries the access token of the same login as the bearer ID token. People's
+// ID tokens are short-lived; the pair keeps the ID token's claims valid for the access token's lifetime.
+const accessTokenHeader = "Forge-Access-Token"
+
+// credentialsFromHeader returns the bearer ID token and the optional access token of the same login.
+func credentialsFromHeader(h http.Header) (string, string, bool) {
+	raw, ok := tokenFromHeader(h)
+	if !ok {
+		return "", "", false
+	}
+	vals := h.Values(accessTokenHeader)
+	switch {
+	case len(vals) == 0:
+		return raw, "", true
+	case len(vals) == 1 && vals[0] != "" && !strings.ContainsAny(vals[0], " \t\r\n") && len(vals[0]) <= 16384:
+		return raw, vals[0], true
+	}
+	return "", "", false
+}
 func requestID() string {
 	b := make([]byte, 12)
 	if _, err := rand.Read(b); err != nil {
@@ -104,7 +124,7 @@ func (h *STSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 400, outcome)
 		return
 	}
-	raw, ok := tokenFromHeader(r.Header)
+	raw, access, ok := credentialsFromHeader(r.Header)
 	if !ok {
 		outcome = "invalid_identity"
 		errorJSON(w, 401, outcome)
@@ -112,7 +132,7 @@ func (h *STSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	ident, err := h.auth.VerifyFor(ctx, raw, "sts")
+	ident, err := h.auth.VerifyPair(ctx, raw, access, "sts")
 	if err != nil {
 		outcome = "invalid_identity"
 		errorJSON(w, 401, outcome)

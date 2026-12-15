@@ -15,6 +15,14 @@ example `[sts, cloudflare-r2, cloudflare-api, doppler]`, and may hold grants of
 those types. `oci` and `github-actions` stand alone in their own issuer. See
 [Cloudflare grants](cloudflare.md).
 
+People's ID tokens are short-lived. A client may send the access token of the
+same login in the `Forge-Access-Token` header next to the bearer ID token. Forge
+then accepts the ID token past its expiry if both come from the same issuer and
+subject, the access token's `client_id` is the ID token's audience, and both were
+issued within one minute. Claims come from the ID token; the identity expires
+with the access token. Group changes therefore take effect at the next login.
+GitHub Actions and static `jwksUri` issuers do not accept pairs.
+
 ## GitHub Actions
 
 [Example policy](actions.example.yaml) uses synthetic IDs and shows the
