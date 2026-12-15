@@ -194,6 +194,11 @@ func TestCloudflareR2Wildcard(t *testing.T) {
 	if err := grant("*", "a-bucket").validateDomain(people, cfg); err == nil {
 		t.Fatal("wildcard shared a grant with a named bucket")
 	}
+	static := people
+	static.JWKSURI = "https://people.test/keys"
+	if err := grant("*").validateDomain(static, cfg); err == nil {
+		t.Fatal("issuer with a static JWKS accepted an R2 wildcard")
+	}
 	covering := []cloudflare.R2Grant{{Bucket: "*", Prefix: "data/", Actions: []string{"GetObject"}}}
 	if !cloudflare.CoversR2(covering, cloudflare.R2Grant{Bucket: "any-bucket", Prefix: "data/x/", Actions: []string{"GetObject"}}) {
 		t.Fatal("wildcard does not cover a named bucket")
