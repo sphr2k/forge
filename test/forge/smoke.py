@@ -141,7 +141,7 @@ def main():
   with tempfile.TemporaryDirectory(prefix="oci-gateway-smoke-") as tmp:
    tmp=Path(tmp)
    policy={"apiVersion":"forge/v1",
-           "issuers":[{"id":"smoke-oci","issuer":ISSUER,"audiences":["oci-gateway"],"usage":"oci"}],
+           "issuers":[{"id":"smoke-oci","issuer":ISSUER,"audiences":["oci-gateway"],"usages":["oci"]}],
            "principals":[{"id":"write-main","issuer":"smoke-oci","condition":f"claims.iss == '{ISSUER}' && claims.build_branch == 'main'"},
                          {"id":"read-any","issuer":"smoke-oci","condition":f"claims.iss == '{ISSUER}'"}],
            "grants":[{"principal":"write-main","oci":{"repositories":["sphr2k/*"],"actions":["pull","push"]}},
