@@ -156,7 +156,8 @@ Forge uses the verified token ID as the R2 access key ID and the lowercase
 SHA-256 hex digest of the token value as the parent secret in memory.
 Rotating the root affects REST cleanup and all derived R2 sessions.
 Keep consumer grants limited to required resources. Local signing targets the
-global account S3 endpoint. Prefixes are nonempty directories ending in
+global account S3 endpoint. Without a prefix, a grant or request covers the whole bucket.
+Otherwise prefixes are directories ending in
 a slash. Each path segment uses ASCII letters, digits, dot, underscore
 or hyphen and cannot be a relative navigation segment. Pass all three
 credential fields to the S3 client.

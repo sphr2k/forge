@@ -93,7 +93,7 @@ func TestCloudflareR2StateExchange(t *testing.T) {
 		{"sibling", a.cloudflare.Account, bucket, "production/network-other/", actions, "2700", 403, 0},
 		{"subdirectory", a.cloudflare.Account, bucket, prefix + "sub/", actions, "2700", 403, 0},
 		{"broader", a.cloudflare.Account, bucket, "production/", actions, "2700", 403, 0},
-		{"empty", a.cloudflare.Account, bucket, "", actions, "2700", 400, 0},
+		{"whole bucket beyond grant", a.cloudflare.Account, bucket, "", actions, "2700", 403, 0},
 		{"encoded", a.cloudflare.Account, bucket, prefix + "%2F/", actions, "2700", 400, 0},
 		{"navigation", a.cloudflare.Account, bucket, prefix + "../", actions, "2700", 400, 0},
 		{"no boundary", a.cloudflare.Account, bucket, strings.TrimSuffix(prefix, "/"), actions, "2700", 400, 0},
@@ -205,6 +205,17 @@ func TestCloudflareR2Wildcard(t *testing.T) {
 	static.JWKSURI = "https://people.test/keys"
 	if err := grant("*").validateDomain(static, cfg); err == nil {
 		t.Fatal("issuer with a static JWKS accepted an R2 wildcard")
+	}
+	whole := GrantConfig{Principal: "owner", Cloudflare: &CloudflareGrant{R2: &cloudflare.R2Policy{Buckets: []string{"*"}, Actions: []string{"GetObject", "DeleteObject"}}}}
+	if err := whole.validateDomain(people, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := whole.validateDomain(actions, cfg); err == nil {
+		t.Fatal("GitHub Actions issuer accepted a bucket-wide grant")
+	}
+	named := GrantConfig{Principal: "owner", Cloudflare: &CloudflareGrant{R2: &cloudflare.R2Policy{Buckets: []string{"a-bucket"}, Actions: []string{"GetObject"}}}}
+	if err := named.validateDomain(actions, cfg); err == nil {
+		t.Fatal("GitHub Actions issuer accepted a grant without prefix")
 	}
 	covering := []cloudflare.R2Grant{{Bucket: "*", Prefix: "data/", Actions: []string{"GetObject"}}}
 	if !cloudflare.CoversR2(covering, cloudflare.R2Grant{Bucket: "any-bucket", Prefix: "data/x/", Actions: []string{"GetObject"}}) {

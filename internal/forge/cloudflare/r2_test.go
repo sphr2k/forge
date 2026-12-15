@@ -46,7 +46,7 @@ func TestCoversR2(t *testing.T) {
 			t.Errorf("unexpected coverage for %+v", tc.request)
 		}
 	}
-	for _, invalid := range [][]R2Grant{nil, {{r2TestBucket, "", grants[0].Actions}}, {{r2TestBucket, r2JobsPrefix, []string{r2TestGet, r2TestHead, "*"}}}} {
+	for _, invalid := range [][]R2Grant{nil, {{r2TestBucket, "jobs", grants[0].Actions}}, {{r2TestBucket, r2JobsPrefix, []string{r2TestGet, r2TestHead, "*"}}}} {
 		if CoversR2(invalid, grants[0]) {
 			t.Fatal("missing or invalid grant authorized a request")
 		}
@@ -126,5 +126,39 @@ func TestR2LocalSigning(t *testing.T) {
 	}
 	if fields["secret_access_key"] != "a38fa42cb3522eb3444c0ce11d15ab8334e867f16ddd6add7d24a62b95062491" {
 		t.Fatal("incorrect temporary secret derivation")
+	}
+}
+
+// A grant or request without a prefix covers the whole bucket, and its session carries no paths.
+func TestR2BucketWideSession(t *testing.T) {
+	r, err := NewR2(r2TestAccount, r2TestKeyID, r2TestSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Issue(R2Grant{r2TestBucket, "", []string{r2TestGet}}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(got.(r2Credentials).SessionToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(strings.TrimPrefix(string(raw), "jwt/"), ".")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(payload), "paths") || !strings.Contains(string(payload), `"bucket":"`+r2TestBucket+`"`) {
+		t.Fatalf("bucket-wide claims: %s", payload)
+	}
+	whole := []R2Grant{{r2TestBucket, "", []string{r2TestGet}}}
+	if !CoversR2(whole, R2Grant{r2TestBucket, "any/dir/", []string{r2TestGet}}) || !CoversR2(whole, R2Grant{r2TestBucket, "", []string{r2TestGet}}) {
+		t.Fatal("bucket-wide grant does not cover the bucket")
+	}
+	if CoversR2([]R2Grant{{r2TestBucket, r2JobsPrefix, []string{r2TestGet}}}, R2Grant{r2TestBucket, "", []string{r2TestGet}}) {
+		t.Fatal("prefix grant covered a bucket-wide request")
+	}
+	if (R2Grant{r2TestBucket, "", []string{r2TestGet}}).ValidateState() == nil {
+		t.Fatal("state grant without prefix accepted")
 	}
 }
