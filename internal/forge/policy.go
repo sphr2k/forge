@@ -275,7 +275,8 @@ func (a *Auth) VerifyPair(ctx context.Context, idRaw, accessRaw, usage string) (
 		}
 		skew := access.IssuedAt.Sub(id.IssuedAt)
 		if access.Claims(&bound) != nil || bound.ClientID == "" || bound.ClientID != i.config.Audiences[0] ||
-			id.Subject == "" || access.Subject != id.Subject || skew < -pairSkew || skew > pairSkew {
+			id.Subject == "" || access.Subject != id.Subject || id.IssuedAt.IsZero() || access.IssuedAt.IsZero() ||
+			skew < -pairSkew || skew > pairSkew {
 			continue
 		}
 		claims := map[string]any{}

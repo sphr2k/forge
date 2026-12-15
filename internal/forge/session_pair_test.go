@@ -98,6 +98,8 @@ grants:
 		"ID token audience":   {idToken(key, func(c map[string]any) { c["aud"] = "other-app" }), accessToken(key, nil)},
 		"ID token as access":  {idToken(key, nil), idToken(key, func(c map[string]any) { c["exp"] = time.Now().Add(time.Hour).Unix() })},
 		"not a JWT as access": {idToken(key, nil), "opaque-token"},
+		"no issuance times": {idToken(key, func(c map[string]any) { delete(c, "iat") }),
+			accessToken(key, func(c map[string]any) { delete(c, "iat") })},
 	} {
 		if _, err := a.VerifyPair(ctx, pair[0], pair[1], r2Usage); err == nil {
 			t.Errorf("%s accepted", name)
