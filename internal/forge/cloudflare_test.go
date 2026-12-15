@@ -175,3 +175,67 @@ func TestCloudflareR2StateExchange(t *testing.T) {
 		t.Fatal("audit scope, lifetime or redaction mismatch")
 	}
 }
+
+// An identity issuer with its own audience may hold R2 grants: one grant per bucket, no wildcard.
+func TestCloudflareR2IdentityIssuer(t *testing.T) {
+	const policy = `apiVersion: forge/v1
+cloudflare: {account: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, defaultTTL: 5m, maxTTL: 5m, cleanupInterval: 1m, tokenBudget: 10, concurrent: 2, perMinute: 100}
+issuers:
+  - {id: people, issuer: https://people.test, audiences: [r2-only], usage: cloudflare-r2}
+principals:
+  - {id: owner, issuer: people, condition: "claims.email == 'owner@example.test'"}
+grants:
+  - principal: owner
+    cloudflare:
+      r2: {bucket: first-bucket, prefix: data/, actions: [GetObject, PutObject]}
+  - principal: owner
+    cloudflare:
+      r2: {bucket: second-bucket, prefix: data/, actions: [GetObject]}
+`
+	if _, _, err := ParsePolicy([]byte(strings.Replace(policy, "bucket: second-bucket", `bucket: "*"`, 1))); err == nil {
+		t.Fatal("wildcard bucket was accepted")
+	}
+	a, issuers, err := ParsePolicy([]byte(policy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}}
+	a.issuers = []verifiedIssuer{{issuers[0], oidc.NewVerifier(issuers[0].Issuer, keys, &oidc.Config{ClientID: "r2-only"})}}
+	handler := NewSTSHandler(a, nil, 1, slog.New(slog.NewJSONHandler(new(bytes.Buffer), nil)))
+	r2, err := cloudflare.NewR2(a.cloudflare.Account, "test-key", "parent-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler.cf = &cloudflareBroker{r2: r2, capacity: make(chan struct{}, 1)}
+	token := func(email, audience string) string {
+		return signClaims(t, key, map[string]any{"iss": "https://people.test", "aud": audience, "sub": "person",
+			"email": email, "exp": time.Now().Add(time.Minute).Unix(), "iat": time.Now().Unix()})
+	}
+	for _, tc := range []struct {
+		name, email, audience, bucket, actions string
+		code                                   int
+	}{
+		{"first bucket", "owner@example.test", "r2-only", "first-bucket", `["GetObject","PutObject"]`, 200},
+		{"second bucket", "owner@example.test", "r2-only", "second-bucket", `["GetObject"]`, 200},
+		{"action outside grant", "owner@example.test", "r2-only", "second-bucket", `["PutObject"]`, 403},
+		{"ungranted bucket", "owner@example.test", "r2-only", "third-bucket", `["GetObject"]`, 403},
+		{"other person", "other@example.test", "r2-only", "first-bucket", `["GetObject"]`, 403},
+		{"other audience", "owner@example.test", "sts-only", "first-bucket", `["GetObject"]`, 401},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"account":%q,"r2":{"bucket":%q,"prefix":"data/","actions":%s}}`, a.cloudflare.Account, tc.bucket, tc.actions)
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, r2Path, strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+token(tc.email, tc.audience))
+			req.Header.Set("Content-Type", "application/json")
+			handler.ServeHTTP(w, req)
+			if w.Code != tc.code || (w.Code == http.StatusOK) != strings.Contains(w.Body.String(), "session_token") {
+				t.Fatalf("status = %d, want %d", w.Code, tc.code)
+			}
+		})
+	}
+}
