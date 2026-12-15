@@ -39,6 +39,11 @@ func (p R2Policy) Grants() []R2Grant {
 // identity issuer for people may hold it.
 const R2AnyBucket = "*"
 
+// AnyKey reports whether the policy entry covers every key of its buckets.
+func (p R2Policy) AnyKey() bool {
+	return p.Prefix == ""
+}
+
 // AnyBucket reports whether the policy entry names every bucket.
 func (p R2Policy) AnyBucket() bool {
 	return len(p.Buckets) == 1 && p.Buckets[0] == R2AnyBucket
@@ -98,16 +103,19 @@ func (g R2Grant) Validate() error {
 }
 
 // validateScope checks the directory prefix and actions, which every grant shares.
+// An empty prefix means every key of the bucket.
 func (g R2Grant) validateScope() error {
 	// R2 matches byte prefixes. Require a directory boundary so that a grant
 	// for one tenant cannot also match a sibling with a longer name.
-	prefix, ok := strings.CutSuffix(g.Prefix, "/")
-	if !ok || len(g.Prefix) > 1024 {
-		return errors.New("invalid R2 directory prefix")
-	}
-	for part := range strings.SplitSeq(prefix, "/") {
-		if part == "." || part == ".." || !r2Segment.MatchString(part) {
-			return errors.New("invalid R2 prefix segment")
+	if g.Prefix != "" {
+		prefix, ok := strings.CutSuffix(g.Prefix, "/")
+		if !ok || len(g.Prefix) > 1024 {
+			return errors.New("invalid R2 directory prefix")
+		}
+		for part := range strings.SplitSeq(prefix, "/") {
+			if part == "." || part == ".." || !r2Segment.MatchString(part) {
+				return errors.New("invalid R2 prefix segment")
+			}
 		}
 	}
 	if len(g.Actions) == 0 {
@@ -134,6 +142,9 @@ func (g R2Grant) validateScope() error {
 func (g R2Grant) ValidateState() error {
 	if err := g.Validate(); err != nil {
 		return err
+	}
+	if g.Prefix == "" {
+		return errors.New("an R2 state grant needs a prefix")
 	}
 	for _, action := range g.Actions {
 		switch action {
@@ -220,12 +231,16 @@ func (r *R2) issue(requested R2Grant, ttl time.Duration) (any, error) {
 	}
 	now := r.now().UTC().Truncate(time.Second)
 	expires := now.Add(ttl)
-	claims, err := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"sub": r.accountID, "iss": r.accessKeyID, "aud": r.accountID + ".r2.cloudflarestorage.com",
 		"iat": now.Unix(), "exp": expires.Unix(),
 		"bucket": requested.Bucket, "actions": requested.Actions,
-		"paths": map[string][]string{"prefixPaths": {requested.Prefix}, "objectPaths": {}},
-	})
+	}
+	// Without paths the session covers the whole bucket, as Cloudflare documents for omitted prefixes.
+	if requested.Prefix != "" {
+		payload["paths"] = map[string][]string{"prefixPaths": {requested.Prefix}, "objectPaths": {}}
+	}
+	claims, err := json.Marshal(payload)
 	if err != nil {
 		return nil, errors.New("cannot encode R2 claims")
 	}
