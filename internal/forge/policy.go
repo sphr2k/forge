@@ -31,7 +31,10 @@ type IssuerConfig struct {
 	Issuer    string   `yaml:"issuer"`
 	JWKSURI   string   `yaml:"jwksUri,omitempty"`
 	Audiences []string `yaml:"audiences"`
-	Usage     string   `yaml:"usage"` // oci, sts, cloudflare-r2 or github-actions
+	Usage     string   `yaml:"usage,omitempty"` // oci, sts, cloudflare-r2 or github-actions
+	// Usages lets one identity issuer (people behind one login) hold grants of several credential types.
+	// OCI stays separate: registry tokens pass through container clients.
+	Usages []string `yaml:"usages,omitempty"`
 }
 type PrincipalConfig struct {
 	Actions   *ActionsBinding `yaml:"actions,omitempty"`
@@ -213,7 +216,7 @@ func (a *Auth) VerifyFor(ctx context.Context, raw, usage string) (*VerifiedIdent
 		return nil, errors.New("invalid OIDC JWT")
 	}
 	for _, i := range a.issuers {
-		if i.config.Usage != usage {
+		if !i.config.allows(usage) {
 			continue
 		}
 		verified, err := i.verifier.Verify(ctx, raw)
@@ -357,7 +360,7 @@ func ParseOperation(method, rawPath string) (Operation, error) {
 // HasSTS reports whether the validated policy enables the GitHub STS audience.
 func (a *Auth) HasSTS() bool {
 	for _, i := range a.issuers {
-		if i.config.Usage == githubUsage {
+		if i.config.allows(githubUsage) {
 			return true
 		}
 	}
@@ -371,7 +374,7 @@ func validateIssuers(issuers []IssuerConfig) (map[string]IssuerConfig, error) {
 		if (c.Issuer == actionsIssuer) != (c.Usage == actionsUsage) || (c.Usage == actionsUsage && c.JWKSURI != "") {
 			return nil, errors.New("GitHub Actions requires dedicated usage and issuer discovery")
 		}
-		if c.ID == "" || c.Issuer == "" || len(c.Audiences) == 0 || (c.Usage != "oci" && c.Usage != githubUsage && c.Usage != actionsUsage && c.Usage != r2Usage) {
+		if c.ID == "" || c.Issuer == "" || len(c.Audiences) == 0 || !c.validUsage() {
 			return nil, errors.New("invalid issuer configuration")
 		}
 		if c.JWKSURI != "" {
@@ -389,10 +392,11 @@ func validateIssuers(issuers []IssuerConfig) (map[string]IssuerConfig, error) {
 				return nil, errors.New("missing or duplicate audience")
 			}
 			key := c.Issuer + ":" + aud
-			if usage, ok := audienceUsage[key]; ok && usage != c.Usage {
+			declared := c.Usage + strings.Join(c.Usages, ",")
+			if usage, ok := audienceUsage[key]; ok && usage != declared {
 				return nil, errors.New("OCI and STS must have distinct issuer/audience pairs")
 			}
-			audienceUsage[key] = c.Usage
+			audienceUsage[key] = declared
 			audienceSeen[aud] = true
 		}
 		idmap[c.ID] = c

@@ -4,7 +4,7 @@
 
 POST `/v1/sts/cloudflare/r2` requires the `forge-cloudflare-r2` audience and the configured Cloudflare account. Ordinary R2 sessions default to the smaller of five minutes and `cloudflare.defaultTTL`. Their ceiling is the smaller of five minutes and `cloudflare.maxTTL`. The REST token route keeps its existing lifetime configuration.
 
-An identity issuer (for example Cloudflare Access) may hold R2 grants when it declares `usage: cloudflare-r2` with its own audience; that audience then serves no other credential type. Bind the principal to a person with a `condition`, and list one grant per bucket. Bucket wildcards are rejected.
+An identity issuer for people (for example one Cloudflare Access application) may hold grants of several credential types. Declare `usages: [sts, cloudflare-r2, cloudflare-api, doppler]` (any subset) instead of `usage`. `oci` stays a separate issuer and audience, because registry tokens pass through container clients. Bind each principal to a person with a `condition`, and list one R2 grant per bucket. Bucket wildcards are rejected.
 
 An independently reviewed grant can opt one stack into longer sessions with `r2StateMaxTTL`. Set it to a whole-second duration above five minutes and at most one hour. Requests above five minutes must specify `ttl_seconds`. Their bucket and directory prefix must exactly match a single opted-in grant that covers every requested action and the full lifetime. A grant authorizes the listed actions on all keys beneath that prefix, so reserve the directory for one stack.
 

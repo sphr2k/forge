@@ -118,7 +118,7 @@ func (b *ActionsBinding) matches(c map[string]any) bool {
 
 func (c IssuerConfig) allows(usage string) bool {
 	if c.Usage != actionsUsage {
-		return c.Usage == usage
+		return c.Usage == usage || contains(c.Usages, usage)
 	}
 	for _, aud := range c.Audiences {
 		if actionsDomains[aud] == usage {
@@ -126,6 +126,21 @@ func (c IssuerConfig) allows(usage string) bool {
 		}
 	}
 	return false
+}
+
+// validUsage accepts one usage, or a usages list of distinct non-OCI credential types for an identity issuer.
+func (c IssuerConfig) validUsage() bool {
+	if len(c.Usages) == 0 {
+		return c.Usage == "oci" || c.Usage == githubUsage || c.Usage == actionsUsage || c.Usage == r2Usage
+	}
+	seen := map[string]bool{}
+	for _, usage := range c.Usages {
+		if seen[usage] || (usage != githubUsage && usage != r2Usage && usage != apiUsage && usage != dopplerUsage) {
+			return false
+		}
+		seen[usage] = true
+	}
+	return c.Usage == ""
 }
 
 func (c IssuerConfig) forAudience(aud string) IssuerConfig {

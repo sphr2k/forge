@@ -176,15 +176,19 @@ func TestCloudflareR2StateExchange(t *testing.T) {
 	}
 }
 
-// An identity issuer with its own audience may hold R2 grants: one grant per bucket, no wildcard.
+// One identity issuer for people may hold grants of several credential types: one R2 grant per bucket, no wildcard.
 func TestCloudflareR2IdentityIssuer(t *testing.T) {
 	const policy = `apiVersion: forge/v1
 cloudflare: {account: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, defaultTTL: 5m, maxTTL: 5m, cleanupInterval: 1m, tokenBudget: 10, concurrent: 2, perMinute: 100}
 issuers:
-  - {id: people, issuer: https://people.test, audiences: [r2-only], usage: cloudflare-r2}
+  - {id: people, issuer: https://people.test, audiences: [r2-only], usages: [sts, cloudflare-r2]}
 principals:
   - {id: owner, issuer: people, condition: "claims.email == 'owner@example.test'"}
 grants:
+  - principal: owner
+    github:
+      scope: {owner: example, repositories: {selection: all}}
+      permissions: {repository: {contents: read}}
   - principal: owner
     cloudflare:
       r2: {bucket: first-bucket, prefix: data/, actions: [GetObject, PutObject]}
@@ -194,6 +198,14 @@ grants:
 `
 	if _, _, err := ParsePolicy([]byte(strings.Replace(policy, "bucket: second-bucket", `bucket: "*"`, 1))); err == nil {
 		t.Fatal("wildcard bucket was accepted")
+	}
+	for name, usages := range map[string]string{
+		"oci in list": "usages: [sts, oci]", "duplicate": "usages: [sts, sts]", "unknown": "usages: [sts, other]",
+		"both forms": "usage: sts, usages: [cloudflare-r2]", "missing r2": "usages: [sts]",
+	} {
+		if _, _, err := ParsePolicy([]byte(strings.Replace(policy, "usages: [sts, cloudflare-r2]", usages, 1))); err == nil {
+			t.Fatalf("%s was accepted", name)
+		}
 	}
 	a, issuers, err := ParsePolicy([]byte(policy))
 	if err != nil {
@@ -211,6 +223,9 @@ grants:
 		t.Fatal(err)
 	}
 	handler.cf = &cloudflareBroker{r2: r2, capacity: make(chan struct{}, 1)}
+	if !a.HasSTS() {
+		t.Fatal("identity issuer does not serve GitHub exchanges")
+	}
 	token := func(email, audience string) string {
 		return signClaims(t, key, map[string]any{"iss": "https://people.test", "aud": audience, "sub": "person",
 			"email": email, "exp": time.Now().Add(time.Minute).Unix(), "iat": time.Now().Unix()})
