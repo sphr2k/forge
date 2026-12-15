@@ -146,8 +146,8 @@ func TestStateIssuerRefusesUnenforceableRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := R2Grant{r2TestBucket, r2JobPrefix, []string{r2TestGet}}
-	if got, err := r2.Issue(g, R2MaxTTL+time.Second); got != nil || err == nil {
-		t.Fatal("ordinary issuer accepted extended lifetime")
+	if got, err := r2.Issue(g, R2Limit+time.Second); got != nil || err == nil {
+		t.Fatal("ordinary issuer accepted a lifetime above Cloudflare's limit")
 	}
 	for _, request := range []struct {
 		grant R2Grant

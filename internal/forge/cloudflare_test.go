@@ -61,6 +61,8 @@ func TestCloudflareR2StateExchange(t *testing.T) {
 	a.issuers = []verifiedIssuer{{issuer, oidc.NewVerifier(issuer.Issuer, keys, &oidc.Config{ClientID: "forge-cloudflare-r2"})}}
 	// Use a higher test request budget to exercise the scope checks independently.
 	a.cloudflare.PerMinute = 100
+	// The state grant tests need an ordinary ceiling below the state lifetime.
+	a.cloudflare.R2MaxTTL = cloudflare.R2DefaultTTL
 	var logs bytes.Buffer
 	handler := NewSTSHandler(a, nil, 1, slog.New(slog.NewJSONHandler(&logs, nil)))
 	r2, err := cloudflare.NewR2(a.cloudflare.Account, "test-key", "parent-secret")
@@ -169,6 +171,11 @@ func TestCloudflareR2StateExchange(t *testing.T) {
 			a.grants[i].Cloudflare.R2StateMaxTTL = nil
 		}
 	}
+	send(t, longBody, http.StatusForbidden, 0)
+	// A runtime ceiling above the requested lifetime covers ordinary grants without an opt-in.
+	a.cloudflare.R2MaxTTL = 2 * time.Hour
+	send(t, longBody, http.StatusOK, 3600)
+	a.cloudflare.R2MaxTTL = cloudflare.R2DefaultTTL
 	send(t, longBody, http.StatusForbidden, 0)
 	if strings.Contains(logs.String(), raw) || strings.Contains(logs.String(), "parent-secret") ||
 		strings.Contains(logs.String(), "other-state") || !strings.Contains(logs.String(), `"ttl_seconds":2700`) {
@@ -304,5 +311,39 @@ grants:
 				t.Fatalf("status = %d, want %d", w.Code, tc.code)
 			}
 		})
+	}
+}
+
+// Ordinary R2 lifetimes come from the runtime configuration, bounded only by Cloudflare's own limit.
+func TestCloudflareR2LifetimeConfig(t *testing.T) {
+	base := func() CloudflareConfig {
+		return CloudflareConfig{Account: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", DefaultTTL: 15 * time.Minute, MaxTTL: time.Hour}
+	}
+	c := base()
+	if err := c.validate(); err != nil || c.R2DefaultTTL != 5*time.Minute || c.R2MaxTTL != 24*time.Hour {
+		t.Fatalf("defaults: %v, default %v, max %v", err, c.R2DefaultTTL, c.R2MaxTTL)
+	}
+	c = base()
+	c.R2MaxTTL = 2 * time.Minute
+	if err := c.validate(); err != nil || c.R2DefaultTTL != 2*time.Minute {
+		t.Fatalf("lower ceiling must cap the default: %v, default %v", err, c.R2DefaultTTL)
+	}
+	c = base()
+	c.R2MaxTTL = cloudflare.R2Limit
+	if err := c.validate(); err != nil {
+		t.Fatal("Cloudflare's limit was rejected")
+	}
+	for name, mutate := range map[string]func(*CloudflareConfig){
+		"above Cloudflare's limit": func(c *CloudflareConfig) { c.R2MaxTTL = cloudflare.R2Limit + time.Second },
+		"default above ceiling":    func(c *CloudflareConfig) { c.R2MaxTTL = 10 * time.Minute; c.R2DefaultTTL = 20 * time.Minute },
+		"fractional ceiling":       func(c *CloudflareConfig) { c.R2MaxTTL = 10*time.Minute + time.Millisecond },
+		"fractional default":       func(c *CloudflareConfig) { c.R2DefaultTTL = time.Minute + time.Millisecond },
+		"negative default":         func(c *CloudflareConfig) { c.R2DefaultTTL = -time.Second },
+	} {
+		c := base()
+		mutate(&c)
+		if c.validate() == nil {
+			t.Fatalf("%s was accepted", name)
+		}
 	}
 }

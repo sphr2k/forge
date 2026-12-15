@@ -2,11 +2,11 @@
 
 ## R2 state
 
-POST `/v1/sts/cloudflare/r2` requires the `forge-cloudflare-r2` audience and the configured Cloudflare account. Ordinary R2 sessions default to the smaller of five minutes and `cloudflare.defaultTTL`. Their ceiling is the smaller of five minutes and `cloudflare.maxTTL`. The REST token route keeps its existing lifetime configuration.
+POST `/v1/sts/cloudflare/r2` requires the `forge-cloudflare-r2` audience and the configured Cloudflare account. Ordinary R2 sessions last `cloudflare.r2DefaultTTL` unless the request sets `ttl_seconds`, up to `cloudflare.r2MaxTTL`. Without them, sessions last five minutes and a request may ask for up to 24 hours. Set either only to deviate. `r2MaxTTL` may be at most seven days, Cloudflare's own limit for temporary credentials; a larger value fails policy validation. The REST token route keeps its existing lifetime configuration.
 
 An identity issuer for people (for example one Cloudflare Access application) may hold grants of several credential types. Declare `usages: [sts, cloudflare-r2, cloudflare-api, doppler]` (any subset) instead of `usage`. `oci` stays a separate issuer and audience, because registry tokens pass through container clients. Bind each principal to a person with a `condition`, and name the buckets exactly: `buckets: [name]` or `buckets: [first, second]` in one grant. The only wildcard is `buckets: ["*"]` for R2, which names every bucket of the account for the grant's prefix and actions. It must be the only bucket in its grant, and only an identity issuer for people with OIDC discovery may hold it; GitHub Actions and static `jwksUri` issuers are rejected. A state grant with `r2StateMaxTTL` names one exact bucket.
 
-An independently reviewed grant can opt one stack into longer sessions with `r2StateMaxTTL`. Set it to a whole-second duration above five minutes and at most one hour. Requests above five minutes must specify `ttl_seconds`. Their bucket and directory prefix must exactly match a single opted-in grant that covers every requested action and the full lifetime. A grant authorizes the listed actions on all keys beneath that prefix, so reserve the directory for one stack.
+An independently reviewed grant can opt one stack into longer sessions with `r2StateMaxTTL` when `r2MaxTTL` is lower. Set it to a whole-second duration above five minutes and at most one hour. Requests above the ordinary ceiling must specify `ttl_seconds`. Their bucket and directory prefix must exactly match a single opted-in grant that covers every requested action and the full lifetime. A grant authorizes the listed actions on all keys beneath that prefix, so reserve the directory for one stack.
 
 Synthetic policy entry and one matching request:
 
