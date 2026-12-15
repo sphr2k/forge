@@ -194,10 +194,15 @@ grants:
       r2: {bucket: first-bucket, prefix: data/, actions: [GetObject, PutObject]}
   - principal: owner
     cloudflare:
-      r2: {bucket: second-bucket, prefix: data/, actions: [GetObject]}
+      r2: {buckets: [second-bucket, fourth-bucket], prefix: data/, actions: [GetObject]}
 `
-	if _, _, err := ParsePolicy([]byte(strings.Replace(policy, "bucket: second-bucket", `bucket: "*"`, 1))); err == nil {
-		t.Fatal("wildcard bucket was accepted")
+	for name, buckets := range map[string]string{
+		"wildcard": `buckets: ["*"]`, "duplicate": "buckets: [second-bucket, second-bucket]",
+		"both forms": "bucket: second-bucket, buckets: [fourth-bucket]", "empty": "buckets: []",
+	} {
+		if _, _, err := ParsePolicy([]byte(strings.Replace(policy, "buckets: [second-bucket, fourth-bucket]", buckets, 1))); err == nil {
+			t.Fatalf("%s bucket list was accepted", name)
+		}
 	}
 	for name, usages := range map[string]string{
 		"oci in list": "usages: [sts, oci]", "duplicate": "usages: [sts, sts]", "unknown": "usages: [sts, other]",
@@ -236,6 +241,7 @@ grants:
 	}{
 		{"first bucket", "owner@example.test", "r2-only", "first-bucket", `["GetObject","PutObject"]`, 200},
 		{"second bucket", "owner@example.test", "r2-only", "second-bucket", `["GetObject"]`, 200},
+		{"listed bucket", "owner@example.test", "r2-only", "fourth-bucket", `["GetObject"]`, 200},
 		{"action outside grant", "owner@example.test", "r2-only", "second-bucket", `["PutObject"]`, 403},
 		{"ungranted bucket", "owner@example.test", "r2-only", "third-bucket", `["GetObject"]`, 403},
 		{"other person", "other@example.test", "r2-only", "first-bucket", `["GetObject"]`, 403},

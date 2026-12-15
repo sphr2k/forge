@@ -14,7 +14,9 @@ import (
 )
 
 type R2Grant struct {
-	Bucket  string   `yaml:"bucket" json:"bucket"`
+	Bucket string `yaml:"bucket,omitempty" json:"bucket"`
+	// Buckets lists several exact buckets in one policy grant. A request always names one bucket.
+	Buckets []string `yaml:"buckets,omitempty" json:"-"`
 	Prefix  string   `yaml:"prefix" json:"prefix"`
 	Actions []string `yaml:"actions" json:"actions"`
 }
@@ -31,8 +33,11 @@ var (
 )
 
 func (g R2Grant) Validate() error {
-	if !r2Bucket.MatchString(g.Bucket) {
-		return errors.New("invalid R2 bucket")
+	names := g.buckets()
+	for i, name := range names {
+		if !r2Bucket.MatchString(name) || slices.Contains(names[:i], name) || (len(g.Buckets) > 0 && g.Bucket != "") {
+			return errors.New("invalid R2 bucket")
+		}
 	}
 	// R2 matches byte prefixes. Require a directory boundary so that a grant
 	// for one tenant cannot also match a sibling with a longer name.
@@ -64,11 +69,21 @@ func (g R2Grant) Validate() error {
 	return nil
 }
 
+func (g R2Grant) buckets() []string {
+	if len(g.Buckets) > 0 {
+		return g.Buckets
+	}
+	return []string{g.Bucket}
+}
+
 // ValidateState restricts extended sessions to the object operations used for
 // state and its S3 lock file. Each operation has one prefix-scoped object key.
 func (g R2Grant) ValidateState() error {
 	if err := g.Validate(); err != nil {
 		return err
+	}
+	if len(g.Buckets) > 0 {
+		return errors.New("an R2 state grant names one bucket")
 	}
 	for _, action := range g.Actions {
 		switch action {
@@ -90,7 +105,7 @@ func CoversR2(grants []R2Grant, requested R2Grant) bool {
 		missing[action] = true
 	}
 	for _, g := range grants {
-		if requested.Bucket != g.Bucket || !strings.HasPrefix(requested.Prefix, g.Prefix) || g.Validate() != nil {
+		if !slices.Contains(g.buckets(), requested.Bucket) || !strings.HasPrefix(requested.Prefix, g.Prefix) || g.Validate() != nil {
 			continue
 		}
 		for _, action := range g.Actions {
