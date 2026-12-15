@@ -170,6 +170,11 @@ func TestCloudflareR2StateExchange(t *testing.T) {
 		}
 	}
 	send(t, longBody, http.StatusForbidden, 0)
+	// A runtime ceiling above the requested lifetime covers ordinary grants without an opt-in.
+	a.cloudflare.R2MaxTTL = 2 * time.Hour
+	send(t, longBody, http.StatusOK, 3600)
+	a.cloudflare.R2MaxTTL = cloudflare.R2MaxTTL
+	send(t, longBody, http.StatusForbidden, 0)
 	if strings.Contains(logs.String(), raw) || strings.Contains(logs.String(), "parent-secret") ||
 		strings.Contains(logs.String(), "other-state") || !strings.Contains(logs.String(), `"ttl_seconds":2700`) {
 		t.Fatal("audit scope, lifetime or redaction mismatch")
@@ -304,5 +309,39 @@ grants:
 				t.Fatalf("status = %d, want %d", w.Code, tc.code)
 			}
 		})
+	}
+}
+
+// Ordinary R2 lifetimes come from the runtime configuration, bounded only by Cloudflare's own limit.
+func TestCloudflareR2LifetimeConfig(t *testing.T) {
+	base := func() CloudflareConfig {
+		return CloudflareConfig{Account: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", DefaultTTL: 15 * time.Minute, MaxTTL: time.Hour}
+	}
+	c := base()
+	if err := c.validate(); err != nil || c.R2DefaultTTL != cloudflare.R2MaxTTL || c.R2MaxTTL != cloudflare.R2MaxTTL {
+		t.Fatalf("defaults changed: %v %v %v", err, c.R2DefaultTTL, c.R2MaxTTL)
+	}
+	c = base()
+	c.R2MaxTTL = 24 * time.Hour
+	if err := c.validate(); err != nil || c.R2DefaultTTL != cloudflare.R2MaxTTL {
+		t.Fatalf("raised ceiling: %v, default %v", err, c.R2DefaultTTL)
+	}
+	c = base()
+	c.R2MaxTTL = cloudflare.R2Limit
+	if err := c.validate(); err != nil {
+		t.Fatal("Cloudflare's limit was rejected")
+	}
+	for name, mutate := range map[string]func(*CloudflareConfig){
+		"above Cloudflare's limit": func(c *CloudflareConfig) { c.R2MaxTTL = cloudflare.R2Limit + time.Second },
+		"default above ceiling":    func(c *CloudflareConfig) { c.R2MaxTTL = 10 * time.Minute; c.R2DefaultTTL = 20 * time.Minute },
+		"fractional ceiling":       func(c *CloudflareConfig) { c.R2MaxTTL = 10*time.Minute + time.Millisecond },
+		"fractional default":       func(c *CloudflareConfig) { c.R2DefaultTTL = time.Minute + time.Millisecond },
+		"negative default":         func(c *CloudflareConfig) { c.R2DefaultTTL = -time.Second },
+	} {
+		c := base()
+		mutate(&c)
+		if c.validate() == nil {
+			t.Fatalf("%s was accepted", name)
+		}
 	}
 }

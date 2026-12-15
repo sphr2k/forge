@@ -21,9 +21,13 @@ const (
 )
 
 type CloudflareConfig struct {
-	Account         string        `yaml:"account"`
-	DefaultTTL      time.Duration `yaml:"defaultTTL"`
-	MaxTTL          time.Duration `yaml:"maxTTL"`
+	Account    string        `yaml:"account"`
+	DefaultTTL time.Duration `yaml:"defaultTTL"`
+	MaxTTL     time.Duration `yaml:"maxTTL"`
+	// R2DefaultTTL and R2MaxTTL bound ordinary R2 sessions. They default to the five-minute R2 limit
+	// and may be raised up to Cloudflare's own ceiling for temporary credentials.
+	R2DefaultTTL    time.Duration `yaml:"r2DefaultTTL"`
+	R2MaxTTL        time.Duration `yaml:"r2MaxTTL"`
 	CleanupInterval time.Duration `yaml:"cleanupInterval"`
 	TokenBudget     int           `yaml:"tokenBudget"`
 	Concurrent      int           `yaml:"concurrent"`
@@ -36,6 +40,12 @@ func (c *CloudflareConfig) validate() error {
 	}
 	if c.MaxTTL == 0 {
 		c.MaxTTL = time.Hour
+	}
+	if c.R2MaxTTL == 0 {
+		c.R2MaxTTL = min(c.MaxTTL, cloudflare.R2MaxTTL)
+	}
+	if c.R2DefaultTTL == 0 {
+		c.R2DefaultTTL = min(c.DefaultTTL, cloudflare.R2MaxTTL, c.R2MaxTTL)
 	}
 	if c.CleanupInterval == 0 {
 		c.CleanupInterval = 5 * time.Minute
@@ -52,10 +62,17 @@ func (c *CloudflareConfig) validate() error {
 	if !regexp.MustCompile("^[0-9a-f]{32}$").MatchString(c.Account) ||
 		c.DefaultTTL < time.Second || c.DefaultTTL > c.MaxTTL || c.DefaultTTL%time.Second != 0 ||
 		c.MaxTTL > 24*time.Hour || c.CleanupInterval < time.Second || c.TokenBudget < 1 ||
+		c.R2DefaultTTL < time.Second || c.R2DefaultTTL > c.R2MaxTTL || c.R2DefaultTTL%time.Second != 0 ||
+		c.R2MaxTTL > cloudflare.R2Limit || c.R2MaxTTL%time.Second != 0 ||
 		c.Concurrent < 1 || c.Concurrent > 1024 || c.PerMinute < 1 {
 		return errors.New("invalid Cloudflare account or limits")
 	}
 	return nil
+}
+
+// r2StateThreshold is the lifetime above which an R2 request needs a state grant opt-in.
+func (c *CloudflareConfig) r2StateThreshold() time.Duration {
+	return max(c.R2MaxTTL, cloudflare.R2MaxTTL)
 }
 
 type CloudflareGrant struct {
@@ -171,8 +188,8 @@ func (q *exchangeRequest) decode(w http.ResponseWriter, r *http.Request, cfg *Cl
 	}
 	ttl, maxTTL := cfg.DefaultTTL, cfg.MaxTTL
 	if usage == r2Usage {
-		ttl = min(ttl, cloudflare.R2MaxTTL)
-		maxTTL = cloudflare.R2StateMaxTTL
+		ttl = cfg.R2DefaultTTL
+		maxTTL = max(cfg.R2MaxTTL, cloudflare.R2StateMaxTTL)
 	}
 	if q.TTL != nil {
 		if *q.TTL <= 0 || *q.TTL > int64(maxTTL/time.Second) {
@@ -205,7 +222,7 @@ func (a *Auth) coversCloudflare(ids []string, q exchangeRequest, ttl time.Durati
 			api = append(api, *g.Cloudflare.API)
 		}
 		if cf := g.Cloudflare; cf.R2 != nil {
-			if q.R2 != nil && ttl > cloudflare.R2MaxTTL {
+			if q.R2 != nil && ttl > a.cloudflare.r2StateThreshold() {
 				if cf.validR2State() && ttl <= *cf.R2StateMaxTTL && cf.R2.Prefix == q.R2.Prefix &&
 					cloudflare.CoversR2(cf.R2.Grants(), *q.R2) {
 					return true
@@ -216,7 +233,7 @@ func (a *Auth) coversCloudflare(ids []string, q exchangeRequest, ttl time.Durati
 		}
 	}
 	if q.R2 != nil {
-		return ttl <= min(a.cloudflare.MaxTTL, cloudflare.R2MaxTTL) && cloudflare.CoversR2(r2, *q.R2)
+		return ttl <= a.cloudflare.R2MaxTTL && cloudflare.CoversR2(r2, *q.R2)
 	}
 	return cloudflare.CoversAPI(api, q.API)
 }
@@ -296,7 +313,7 @@ func (h *STSHandler) exchangeCloudflare(w http.ResponseWriter, r *http.Request) 
 	var issued any
 	if usage == apiUsage {
 		issued, err = b.api.Issue(ctx, q.API, ttl)
-	} else if ttl > cloudflare.R2MaxTTL {
+	} else if ttl > h.auth.cloudflare.r2StateThreshold() {
 		issued, err = b.r2.IssueState(*q.R2, ttl)
 	} else {
 		issued, err = b.r2.Issue(*q.R2, ttl)

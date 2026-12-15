@@ -122,7 +122,8 @@ write denial, expiry and revocation. Never use production secrets as fixtures.
 A single account is configured. Each request must name it. Optional
 `ttl_seconds` is a positive integer. Policy durations use Go syntax.
 REST defaults to 15 minutes with a one-hour maximum and a 24-hour
-configuration ceiling. Ordinary R2 sessions are capped at five minutes.
+configuration ceiling. Ordinary R2 sessions default to five minutes; `cloudflare.r2MaxTTL`
+raises their ceiling up to seven days (see [Cloudflare grants](cloudflare.md)).
 See [Cloudflare scope and state grants](cloudflare.md) for the opt-in
 state exception. Times in responses are UTC RFC3339.
 
