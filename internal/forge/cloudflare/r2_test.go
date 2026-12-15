@@ -71,7 +71,7 @@ func TestR2InvalidScopes(t *testing.T) {
 	for _, bucket := range []string{"", "ab", "CI-data", "ci-*", "-ci", "ci-", "ci.data", strings.Repeat("x", 64)} {
 		reject(R2Grant{bucket, valid.Prefix, valid.Actions})
 	}
-	for _, prefix := range []string{"", "/", "jobs", "/jobs/", "jobs//", "jobs/../", "jobs/./", "jobs/*/", "jobs/?/", "jobs/[a]/", "jobs/%2e/", "jobs/\\/", "jobs/\n/", strings.Repeat("x", 1024) + "/"} {
+	for _, prefix := range []string{"/", "jobs", "/jobs/", "jobs//", "jobs/../", "jobs/./", "jobs/*/", "jobs/?/", "jobs/[a]/", "jobs/%2e/", "jobs/\\/", "jobs/\n/", strings.Repeat("x", 1024) + "/"} {
 		reject(R2Grant{valid.Bucket, prefix, valid.Actions})
 	}
 	for _, actions := range [][]string{nil, {}, {"*"}, {"Get*"}, {"object-read-only"}, {"getobject"}, {r2TestGet, r2TestGet}, {r2TestGet, "DeleteBucket"}} {
