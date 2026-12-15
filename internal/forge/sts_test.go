@@ -80,8 +80,8 @@ func TestSTSJWTBoundaryAndExchange(t *testing.T) {
 	url = oidc.URL
 	cfg := fmt.Sprintf(`apiVersion: forge/v1
 issuers:
-  - {id: registry, issuer: %s, audiences: [oci-only], usage: oci}
-  - {id: sts, issuer: %s, audiences: [sts-only], usage: sts}
+  - {id: registry, issuer: %s, audiences: [oci-only], usages: [oci]}
+  - {id: sts, issuer: %s, audiences: [sts-only], usages: [sts]}
 principals:
   - id: human
     issuer: sts

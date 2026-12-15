@@ -8,8 +8,8 @@ import (
 func TestPolicyRejectsMixedAudienceAndGrantDomains(t *testing.T) {
 	valid := `apiVersion: forge/v1
 issuers:
-  - {id: registry, issuer: https://issuer.test, audiences: [oci], usage: oci}
-  - {id: sts, issuer: https://issuer.test, audiences: [sts], usage: sts}
+  - {id: registry, issuer: https://issuer.test, audiences: [oci], usages: [oci]}
+  - {id: sts, issuer: https://issuer.test, audiences: [sts], usages: [sts]}
 principals:
   - {id: registry-principal, issuer: registry, condition: 'claims.sub == "ci"'}
   - {id: sts-principal, issuer: sts, condition: 'claims.sub == "admin"'}

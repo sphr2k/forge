@@ -60,7 +60,7 @@ func (c *CloudflareConfig) validate() error {
 
 type CloudflareGrant struct {
 	API           *cloudflare.APIGrant `yaml:"api,omitempty"`
-	R2            *cloudflare.R2Grant  `yaml:"r2,omitempty"`
+	R2            *cloudflare.R2Policy `yaml:"r2,omitempty"`
 	R2StateMaxTTL *time.Duration       `yaml:"r2StateMaxTTL,omitempty"`
 }
 
@@ -204,11 +204,11 @@ func (a *Auth) coversCloudflare(ids []string, q exchangeRequest, ttl time.Durati
 		if cf := g.Cloudflare; cf.R2 != nil {
 			if q.R2 != nil && ttl > cloudflare.R2MaxTTL {
 				if cf.validR2State() && ttl <= *cf.R2StateMaxTTL && cf.R2.Prefix == q.R2.Prefix &&
-					cloudflare.CoversR2([]cloudflare.R2Grant{*cf.R2}, *q.R2) {
+					cloudflare.CoversR2(cf.R2.Grants(), *q.R2) {
 					return true
 				}
 			} else {
-				r2 = append(r2, *cf.R2)
+				r2 = append(r2, cf.R2.Grants()...)
 			}
 		}
 	}

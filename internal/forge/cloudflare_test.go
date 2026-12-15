@@ -19,14 +19,14 @@ import (
 )
 
 const statePolicyGrant = `r2:
-        bucket: example-state
+        buckets: [example-state]
         prefix: production/network/
         actions: [HeadObject, GetObject, PutObject, DeleteObject]
       r2StateMaxTTL: 45m`
 
 func statePolicy(t *testing.T, grant string) string {
 	t.Helper()
-	return strings.Replace(actionsExample(t), "r2: {bucket: example-state, prefix: production/, actions: [GetObject]}", grant, 1)
+	return strings.Replace(actionsExample(t), "r2: {buckets: [example-state], prefix: production/, actions: [GetObject]}", grant, 1)
 }
 
 func TestCloudflareStatePolicy(t *testing.T) {
@@ -191,14 +191,14 @@ grants:
       permissions: {repository: {contents: read}}
   - principal: owner
     cloudflare:
-      r2: {bucket: first-bucket, prefix: data/, actions: [GetObject, PutObject]}
+      r2: {buckets: [first-bucket], prefix: data/, actions: [GetObject, PutObject]}
   - principal: owner
     cloudflare:
       r2: {buckets: [second-bucket, fourth-bucket], prefix: data/, actions: [GetObject]}
 `
 	for name, buckets := range map[string]string{
 		"wildcard": `buckets: ["*"]`, "duplicate": "buckets: [second-bucket, second-bucket]",
-		"both forms": "bucket: second-bucket, buckets: [fourth-bucket]", "empty": "buckets: []",
+		"old form": "bucket: second-bucket", "empty": "buckets: []",
 	} {
 		if _, _, err := ParsePolicy([]byte(strings.Replace(policy, "buckets: [second-bucket, fourth-bucket]", buckets, 1))); err == nil {
 			t.Fatalf("%s bucket list was accepted", name)
@@ -206,7 +206,7 @@ grants:
 	}
 	for name, usages := range map[string]string{
 		"oci in list": "usages: [sts, oci]", "duplicate": "usages: [sts, sts]", "unknown": "usages: [sts, other]",
-		"both forms": "usage: sts, usages: [cloudflare-r2]", "missing r2": "usages: [sts]",
+		"old form": "usage: sts", "empty": "usages: []", "missing r2": "usages: [sts]",
 	} {
 		if _, _, err := ParsePolicy([]byte(strings.Replace(policy, "usages: [sts, cloudflare-r2]", usages, 1))); err == nil {
 			t.Fatalf("%s was accepted", name)

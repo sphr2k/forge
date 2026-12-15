@@ -31,7 +31,7 @@ func actionsGitHubPolicy(event, options string) string {
 cloudflare: {account: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
 issuers:
   - id: actions
-    usage: github-actions
+    usages: [github-actions]
     issuer: https://token.actions.githubusercontent.com
     audiences: [forge-github, forge-cloudflare-api, forge-oci]
 principals:

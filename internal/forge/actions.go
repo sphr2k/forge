@@ -50,7 +50,7 @@ var (
 )
 
 func (b *ActionsBinding) validate(issuer IssuerConfig) error {
-	if issuer.Usage != actionsUsage {
+	if !issuer.actions() {
 		if b != nil {
 			return errors.New("actions binding requires GitHub Actions issuer")
 		}
@@ -116,9 +116,13 @@ func (b *ActionsBinding) matches(c map[string]any) bool {
 	return job == b.Reusable && c["job_workflow_sha"] == b.Reusable[len(b.Reusable)-40:]
 }
 
+func (c IssuerConfig) actions() bool {
+	return len(c.Usages) == 1 && c.Usages[0] == actionsUsage
+}
+
 func (c IssuerConfig) allows(usage string) bool {
-	if c.Usage != actionsUsage {
-		return c.Usage == usage || contains(c.Usages, usage)
+	if !c.actions() {
+		return contains(c.Usages, usage)
 	}
 	for _, aud := range c.Audiences {
 		if actionsDomains[aud] == usage {
@@ -128,25 +132,30 @@ func (c IssuerConfig) allows(usage string) bool {
 	return false
 }
 
-// validUsage accepts one usage, or a usages list of distinct non-OCI credential types for an identity issuer.
+// validUsage requires distinct known usages. OCI stands alone because registry tokens pass through
+// container clients, and GitHub Actions selects the credential type by audience.
 func (c IssuerConfig) validUsage() bool {
-	if len(c.Usages) == 0 {
-		return c.Usage == "oci" || c.Usage == githubUsage || c.Usage == actionsUsage || c.Usage == r2Usage
-	}
-	seen := map[string]bool{}
-	for _, usage := range c.Usages {
-		if seen[usage] || (usage != githubUsage && usage != r2Usage && usage != apiUsage && usage != dopplerUsage) {
+	for i, usage := range c.Usages {
+		switch usage {
+		case "oci", actionsUsage:
+			if len(c.Usages) != 1 {
+				return false
+			}
+		case githubUsage, r2Usage, apiUsage, dopplerUsage:
+		default:
 			return false
 		}
-		seen[usage] = true
+		if contains(c.Usages[:i], usage) {
+			return false
+		}
 	}
-	return c.Usage == ""
+	return len(c.Usages) > 0
 }
 
 func (c IssuerConfig) forAudience(aud string) IssuerConfig {
 	c.Audiences = []string{aud}
-	if c.Usage == actionsUsage {
-		c.Usage = actionsDomains[aud]
+	if c.actions() {
+		c.Usages = []string{actionsDomains[aud]}
 	}
 	return c
 }

@@ -31,10 +31,9 @@ type IssuerConfig struct {
 	Issuer    string   `yaml:"issuer"`
 	JWKSURI   string   `yaml:"jwksUri,omitempty"`
 	Audiences []string `yaml:"audiences"`
-	Usage     string   `yaml:"usage,omitempty"` // oci, sts, cloudflare-r2 or github-actions
-	// Usages lets one identity issuer (people behind one login) hold grants of several credential types.
-	// OCI stays separate: registry tokens pass through container clients.
-	Usages []string `yaml:"usages,omitempty"`
+	// Usages lists the credential types this issuer's identities may hold grants for: oci, sts (GitHub),
+	// cloudflare-r2, cloudflare-api, doppler or github-actions. oci and github-actions stand alone.
+	Usages []string `yaml:"usages"`
 }
 type PrincipalConfig struct {
 	Actions   *ActionsBinding `yaml:"actions,omitempty"`
@@ -371,7 +370,7 @@ func validateIssuers(issuers []IssuerConfig) (map[string]IssuerConfig, error) {
 	idmap := map[string]IssuerConfig{}
 	audienceUsage := map[string]string{}
 	for _, c := range issuers {
-		if (c.Issuer == actionsIssuer) != (c.Usage == actionsUsage) || (c.Usage == actionsUsage && c.JWKSURI != "") {
+		if (c.Issuer == actionsIssuer) != c.actions() || (c.actions() && c.JWKSURI != "") {
 			return nil, errors.New("GitHub Actions requires dedicated usage and issuer discovery")
 		}
 		if c.ID == "" || c.Issuer == "" || len(c.Audiences) == 0 || !c.validUsage() {
@@ -388,11 +387,11 @@ func validateIssuers(issuers []IssuerConfig) (map[string]IssuerConfig, error) {
 		}
 		audienceSeen := map[string]bool{}
 		for _, aud := range c.Audiences {
-			if (c.Usage == actionsUsage && actionsDomains[aud] == "") || aud == "" || audienceSeen[aud] {
+			if (c.actions() && actionsDomains[aud] == "") || aud == "" || audienceSeen[aud] {
 				return nil, errors.New("missing or duplicate audience")
 			}
 			key := c.Issuer + ":" + aud
-			declared := c.Usage + strings.Join(c.Usages, ",")
+			declared := strings.Join(c.Usages, ",")
 			if usage, ok := audienceUsage[key]; ok && usage != declared {
 				return nil, errors.New("OCI and STS must have distinct issuer/audience pairs")
 			}

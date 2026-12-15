@@ -65,7 +65,7 @@ issuers:
     issuer: %s
     jwksUri: %s/openid/v1/jwks
     audiences: [forge-imageguard]
-    usage: oci
+    usages: [oci]
 principals:
   - id: imageguard
     issuer: kubernetes
@@ -131,7 +131,7 @@ grants:
 func TestJWKSURIValidation(t *testing.T) {
 	const valid = `apiVersion: forge/v1
 issuers:
-  - {id: kubernetes, issuer: https://kubernetes.default.svc.cluster.local, audiences: [forge-imageguard], usage: oci}
+  - {id: kubernetes, issuer: https://kubernetes.default.svc.cluster.local, audiences: [forge-imageguard], usages: [oci]}
 principals:
   - {id: imageguard, issuer: kubernetes, condition: "claims.sub == 'imageguard'"}
 grants:
@@ -147,7 +147,7 @@ grants:
 		"invalid":  "https://",
 	} {
 		t.Run(name, func(t *testing.T) {
-			policy := strings.Replace(valid, "usage: oci}", "usage: oci, jwksUri: "+uri+"}", 1)
+			policy := strings.Replace(valid, "usages: [oci]}", "usages: [oci], jwksUri: "+uri+"}", 1)
 			if _, _, err := ParsePolicy([]byte(policy)); err == nil {
 				t.Fatalf("accepted unsafe jwksUri %q", uri)
 			}

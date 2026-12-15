@@ -14,11 +14,48 @@ import (
 )
 
 type R2Grant struct {
-	Bucket string `yaml:"bucket,omitempty" json:"bucket"`
-	// Buckets lists several exact buckets in one policy grant. A request always names one bucket.
-	Buckets []string `yaml:"buckets,omitempty" json:"-"`
-	Prefix  string   `yaml:"prefix" json:"prefix"`
-	Actions []string `yaml:"actions" json:"actions"`
+	Bucket  string   `json:"bucket"`
+	Prefix  string   `json:"prefix"`
+	Actions []string `json:"actions"`
+}
+
+// R2Policy is the policy form of an R2 grant: the same prefix and actions on each exactly named bucket.
+type R2Policy struct {
+	Buckets []string `yaml:"buckets"`
+	Prefix  string   `yaml:"prefix"`
+	Actions []string `yaml:"actions"`
+}
+
+// Grants expands the policy entry into one grant per bucket.
+func (p R2Policy) Grants() []R2Grant {
+	grants := make([]R2Grant, len(p.Buckets))
+	for i, bucket := range p.Buckets {
+		grants[i] = R2Grant{bucket, p.Prefix, p.Actions}
+	}
+	return grants
+}
+
+func (p R2Policy) Validate() error {
+	for i, g := range p.Grants() {
+		if err := g.Validate(); err != nil {
+			return err
+		}
+		if slices.Contains(p.Buckets[:i], g.Bucket) {
+			return errors.New("duplicate R2 bucket")
+		}
+	}
+	if len(p.Buckets) == 0 {
+		return errors.New("missing R2 buckets")
+	}
+	return nil
+}
+
+// ValidateState requires one bucket: a state directory is reserved for one stack.
+func (p R2Policy) ValidateState() error {
+	if len(p.Buckets) != 1 {
+		return errors.New("an R2 state grant names one bucket")
+	}
+	return p.Grants()[0].ValidateState()
 }
 
 const (
@@ -33,11 +70,8 @@ var (
 )
 
 func (g R2Grant) Validate() error {
-	names := g.buckets()
-	for i, name := range names {
-		if !r2Bucket.MatchString(name) || slices.Contains(names[:i], name) || (len(g.Buckets) > 0 && g.Bucket != "") {
-			return errors.New("invalid R2 bucket")
-		}
+	if !r2Bucket.MatchString(g.Bucket) {
+		return errors.New("invalid R2 bucket")
 	}
 	// R2 matches byte prefixes. Require a directory boundary so that a grant
 	// for one tenant cannot also match a sibling with a longer name.
@@ -69,21 +103,11 @@ func (g R2Grant) Validate() error {
 	return nil
 }
 
-func (g R2Grant) buckets() []string {
-	if len(g.Buckets) > 0 {
-		return g.Buckets
-	}
-	return []string{g.Bucket}
-}
-
 // ValidateState restricts extended sessions to the object operations used for
 // state and its S3 lock file. Each operation has one prefix-scoped object key.
 func (g R2Grant) ValidateState() error {
 	if err := g.Validate(); err != nil {
 		return err
-	}
-	if len(g.Buckets) > 0 {
-		return errors.New("an R2 state grant names one bucket")
 	}
 	for _, action := range g.Actions {
 		switch action {
@@ -105,7 +129,7 @@ func CoversR2(grants []R2Grant, requested R2Grant) bool {
 		missing[action] = true
 	}
 	for _, g := range grants {
-		if !slices.Contains(g.buckets(), requested.Bucket) || !strings.HasPrefix(requested.Prefix, g.Prefix) || g.Validate() != nil {
+		if requested.Bucket != g.Bucket || !strings.HasPrefix(requested.Prefix, g.Prefix) || g.Validate() != nil {
 			continue
 		}
 		for _, action := range g.Actions {

@@ -34,12 +34,12 @@ func actionsExample(t *testing.T) string {
 func TestActionsPolicy(t *testing.T) {
 	example := actionsExample(t)
 	for _, pair := range [][2]string{
-		{"usage: github-actions", "usage: sts"}, {ociAudience, "forge-test"},
+		{"usages: [github-actions]", "usages: [sts]"}, {ociAudience, "forge-test"},
 		{"forge-cloudflare-api, ", ""}, {"ownerId: \"123\"", ""}, {"event: push", "event: pull_request_target"},
 		{"workflow: deploy.yml", "workflow: '*' "}, {"Account Settings Read", "Account API Tokens Write"},
 		{"production/", "*/"}, {"maxTTL: 1h", "maxTTL: 1m"}, {"perMinute: 20", "perMinute: -1"},
 		{"issuer: actions", "issuer: unknown"}, {"issuer: actions", "issuer: actions\n    other: true"},
-		{"usage: github-actions", "usage: github-actions\n    jwksUri: https://example.org"},
+		{"usages: [github-actions]", "usages: [github-actions]\n    jwksUri: https://example.org"},
 	} {
 		if _, _, err := ParsePolicy([]byte(strings.Replace(example, pair[0], pair[1], 1))); err == nil {
 			t.Errorf("accepted %q", pair)
