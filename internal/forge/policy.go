@@ -31,7 +31,7 @@ type IssuerConfig struct {
 	Issuer    string   `yaml:"issuer"`
 	JWKSURI   string   `yaml:"jwksUri,omitempty"`
 	Audiences []string `yaml:"audiences"`
-	Usage     string   `yaml:"usage"` // oci, sts or github-actions
+	Usage     string   `yaml:"usage"` // oci, sts, cloudflare-r2 or github-actions
 }
 type PrincipalConfig struct {
 	Actions   *ActionsBinding `yaml:"actions,omitempty"`
@@ -371,7 +371,7 @@ func validateIssuers(issuers []IssuerConfig) (map[string]IssuerConfig, error) {
 		if (c.Issuer == actionsIssuer) != (c.Usage == actionsUsage) || (c.Usage == actionsUsage && c.JWKSURI != "") {
 			return nil, errors.New("GitHub Actions requires dedicated usage and issuer discovery")
 		}
-		if c.ID == "" || c.Issuer == "" || len(c.Audiences) == 0 || (c.Usage != "oci" && c.Usage != githubUsage && c.Usage != actionsUsage) {
+		if c.ID == "" || c.Issuer == "" || len(c.Audiences) == 0 || (c.Usage != "oci" && c.Usage != githubUsage && c.Usage != actionsUsage && c.Usage != r2Usage) {
 			return nil, errors.New("invalid issuer configuration")
 		}
 		if c.JWKSURI != "" {
