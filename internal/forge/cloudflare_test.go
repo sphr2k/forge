@@ -61,6 +61,8 @@ func TestCloudflareR2StateExchange(t *testing.T) {
 	a.issuers = []verifiedIssuer{{issuer, oidc.NewVerifier(issuer.Issuer, keys, &oidc.Config{ClientID: "forge-cloudflare-r2"})}}
 	// Use a higher test request budget to exercise the scope checks independently.
 	a.cloudflare.PerMinute = 100
+	// The state grant tests need an ordinary ceiling below the state lifetime.
+	a.cloudflare.R2MaxTTL = cloudflare.R2DefaultTTL
 	var logs bytes.Buffer
 	handler := NewSTSHandler(a, nil, 1, slog.New(slog.NewJSONHandler(&logs, nil)))
 	r2, err := cloudflare.NewR2(a.cloudflare.Account, "test-key", "parent-secret")
@@ -173,7 +175,7 @@ func TestCloudflareR2StateExchange(t *testing.T) {
 	// A runtime ceiling above the requested lifetime covers ordinary grants without an opt-in.
 	a.cloudflare.R2MaxTTL = 2 * time.Hour
 	send(t, longBody, http.StatusOK, 3600)
-	a.cloudflare.R2MaxTTL = cloudflare.R2MaxTTL
+	a.cloudflare.R2MaxTTL = cloudflare.R2DefaultTTL
 	send(t, longBody, http.StatusForbidden, 0)
 	if strings.Contains(logs.String(), raw) || strings.Contains(logs.String(), "parent-secret") ||
 		strings.Contains(logs.String(), "other-state") || !strings.Contains(logs.String(), `"ttl_seconds":2700`) {
@@ -318,13 +320,13 @@ func TestCloudflareR2LifetimeConfig(t *testing.T) {
 		return CloudflareConfig{Account: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", DefaultTTL: 15 * time.Minute, MaxTTL: time.Hour}
 	}
 	c := base()
-	if err := c.validate(); err != nil || c.R2DefaultTTL != cloudflare.R2MaxTTL || c.R2MaxTTL != cloudflare.R2MaxTTL {
-		t.Fatalf("defaults changed: %v %v %v", err, c.R2DefaultTTL, c.R2MaxTTL)
+	if err := c.validate(); err != nil || c.R2DefaultTTL != 5*time.Minute || c.R2MaxTTL != 24*time.Hour {
+		t.Fatalf("defaults: %v, default %v, max %v", err, c.R2DefaultTTL, c.R2MaxTTL)
 	}
 	c = base()
-	c.R2MaxTTL = 24 * time.Hour
-	if err := c.validate(); err != nil || c.R2DefaultTTL != cloudflare.R2MaxTTL {
-		t.Fatalf("raised ceiling: %v, default %v", err, c.R2DefaultTTL)
+	c.R2MaxTTL = 2 * time.Minute
+	if err := c.validate(); err != nil || c.R2DefaultTTL != 2*time.Minute {
+		t.Fatalf("lower ceiling must cap the default: %v, default %v", err, c.R2DefaultTTL)
 	}
 	c = base()
 	c.R2MaxTTL = cloudflare.R2Limit

@@ -74,8 +74,11 @@ func (p R2Policy) ValidateState() error {
 }
 
 const (
-	// R2MaxTTL is the default ceiling for ordinary R2 sessions; runtime configuration may raise it.
-	R2MaxTTL      = 5 * time.Minute
+	// R2DefaultTTL is the lifetime of an R2 session when the request does not set one.
+	R2DefaultTTL = 5 * time.Minute
+	// R2DefaultMaxTTL is the longest ordinary R2 session unless the runtime config sets another ceiling.
+	R2DefaultMaxTTL = 24 * time.Hour
+	// R2StateMaxTTL bounds the opt-in lifetime of a state grant.
 	R2StateMaxTTL = time.Hour
 	// R2Limit is Cloudflare's ceiling for temporary R2 credentials (seven days).
 	R2Limit = 7 * 24 * time.Hour
@@ -196,7 +199,7 @@ func (r *R2) Issue(requested R2Grant, ttl time.Duration) (any, error) {
 // IssueState requires prior authorization for the request's exact bucket,
 // prefix, actions and lifetime under a single state grant.
 func (r *R2) IssueState(requested R2Grant, ttl time.Duration) (any, error) {
-	if ttl <= R2MaxTTL || ttl > R2StateMaxTTL {
+	if ttl <= R2DefaultTTL || ttl > R2StateMaxTTL {
 		return nil, errors.New("invalid R2 state lifetime")
 	}
 	if err := requested.ValidateState(); err != nil {

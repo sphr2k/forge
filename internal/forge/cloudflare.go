@@ -24,8 +24,8 @@ type CloudflareConfig struct {
 	Account    string        `yaml:"account"`
 	DefaultTTL time.Duration `yaml:"defaultTTL"`
 	MaxTTL     time.Duration `yaml:"maxTTL"`
-	// R2DefaultTTL and R2MaxTTL bound ordinary R2 sessions. They default to the five-minute R2 limit
-	// and may be raised up to Cloudflare's own ceiling for temporary credentials.
+	// R2DefaultTTL is the lifetime of an R2 session without ttl_seconds (default five minutes).
+	// R2MaxTTL is the longest ordinary R2 session (default 24 hours, at most Cloudflare's seven days).
 	R2DefaultTTL    time.Duration `yaml:"r2DefaultTTL"`
 	R2MaxTTL        time.Duration `yaml:"r2MaxTTL"`
 	CleanupInterval time.Duration `yaml:"cleanupInterval"`
@@ -42,10 +42,10 @@ func (c *CloudflareConfig) validate() error {
 		c.MaxTTL = time.Hour
 	}
 	if c.R2MaxTTL == 0 {
-		c.R2MaxTTL = min(c.MaxTTL, cloudflare.R2MaxTTL)
+		c.R2MaxTTL = cloudflare.R2DefaultMaxTTL
 	}
 	if c.R2DefaultTTL == 0 {
-		c.R2DefaultTTL = min(c.DefaultTTL, cloudflare.R2MaxTTL, c.R2MaxTTL)
+		c.R2DefaultTTL = min(cloudflare.R2DefaultTTL, c.R2MaxTTL)
 	}
 	if c.CleanupInterval == 0 {
 		c.CleanupInterval = 5 * time.Minute
@@ -72,7 +72,7 @@ func (c *CloudflareConfig) validate() error {
 
 // r2StateThreshold is the lifetime above which an R2 request needs a state grant opt-in.
 func (c *CloudflareConfig) r2StateThreshold() time.Duration {
-	return max(c.R2MaxTTL, cloudflare.R2MaxTTL)
+	return max(c.R2MaxTTL, cloudflare.R2DefaultTTL)
 }
 
 type CloudflareGrant struct {
@@ -83,7 +83,7 @@ type CloudflareGrant struct {
 
 func (g CloudflareGrant) validR2State() bool {
 	return g.R2 != nil && g.R2StateMaxTTL != nil &&
-		*g.R2StateMaxTTL > cloudflare.R2MaxTTL && *g.R2StateMaxTTL <= cloudflare.R2StateMaxTTL &&
+		*g.R2StateMaxTTL > cloudflare.R2DefaultTTL && *g.R2StateMaxTTL <= cloudflare.R2StateMaxTTL &&
 		*g.R2StateMaxTTL%time.Second == 0 && g.R2.ValidateState() == nil
 }
 
