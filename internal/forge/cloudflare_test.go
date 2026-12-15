@@ -58,7 +58,7 @@ func TestCloudflareR2StateExchange(t *testing.T) {
 	}
 	keys := &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}}
 	issuer := issuers[0].forAudience("forge-cloudflare-r2")
-	a.issuers = []verifiedIssuer{{issuer, oidc.NewVerifier(issuer.Issuer, keys, &oidc.Config{ClientID: "forge-cloudflare-r2"})}}
+	a.issuers = []verifiedIssuer{{config: issuer, verifier: oidc.NewVerifier(issuer.Issuer, keys, &oidc.Config{ClientID: "forge-cloudflare-r2"})}}
 	// Use a higher test request budget to exercise the scope checks independently.
 	a.cloudflare.PerMinute = 100
 	// The state grant tests need an ordinary ceiling below the state lifetime.
@@ -276,7 +276,7 @@ grants:
 		t.Fatal(err)
 	}
 	keys := &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}}
-	a.issuers = []verifiedIssuer{{issuers[0], oidc.NewVerifier(issuers[0].Issuer, keys, &oidc.Config{ClientID: "r2-only"})}}
+	a.issuers = []verifiedIssuer{{config: issuers[0], verifier: oidc.NewVerifier(issuers[0].Issuer, keys, &oidc.Config{ClientID: "r2-only"})}}
 	handler := NewSTSHandler(a, nil, 1, slog.New(slog.NewJSONHandler(new(bytes.Buffer), nil)))
 	r2, err := cloudflare.NewR2(a.cloudflare.Account, "test-key", "parent-secret")
 	if err != nil {

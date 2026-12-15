@@ -120,7 +120,7 @@ func TestActionsExchange(t *testing.T) {
 	keys := &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}}
 	for _, aud := range issuers[0].Audiences {
 		c := issuers[0].forAudience(aud)
-		a.issuers = append(a.issuers, verifiedIssuer{c, oidc.NewVerifier(c.Issuer, keys, &oidc.Config{ClientID: aud})})
+		a.issuers = append(a.issuers, verifiedIssuer{config: c, verifier: oidc.NewVerifier(c.Issuer, keys, &oidc.Config{ClientID: aud})})
 	}
 	var logs bytes.Buffer
 	h := NewSTSHandler(a, &fakeIssuer{}, 2, slog.New(slog.NewJSONHandler(&logs, nil)))

@@ -264,7 +264,7 @@ func (h *STSHandler) exchangeCloudflare(w http.ResponseWriter, r *http.Request) 
 		}
 		errorJSON(w, status, code)
 	}
-	raw, ok := tokenFromHeader(r.Header)
+	raw, access, ok := credentialsFromHeader(r.Header)
 	if !ok {
 		fail(401, "invalid_identity")
 		return
@@ -280,7 +280,7 @@ func (h *STSHandler) exchangeCloudflare(w http.ResponseWriter, r *http.Request) 
 		fail(400, "invalid_request")
 		return
 	}
-	ident, err := h.auth.VerifyFor(ctx, raw, usage)
+	ident, err := h.auth.VerifyPair(ctx, raw, access, usage)
 	if err != nil {
 		fail(401, "invalid_identity")
 		return

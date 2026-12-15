@@ -78,7 +78,7 @@ func newActionsGitHubFixture(t *testing.T, policy string) *actionsGitHubFixture 
 	keys := &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}}
 	for _, aud := range issuers[0].Audiences {
 		cfg := issuers[0].forAudience(aud)
-		a.issuers = append(a.issuers, verifiedIssuer{cfg, oidc.NewVerifier(cfg.Issuer, keys, &oidc.Config{ClientID: aud})})
+		a.issuers = append(a.issuers, verifiedIssuer{config: cfg, verifier: oidc.NewVerifier(cfg.Issuer, keys, &oidc.Config{ClientID: aud})})
 	}
 	f := &actionsGitHubFixture{key: key, issuer: &fakeIssuer{}, api: &apiFixture{}}
 	f.h = NewSTSHandler(a, f.issuer, 1, slog.New(slog.NewJSONHandler(&f.logs, nil)))

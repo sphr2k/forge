@@ -72,7 +72,15 @@ type compiledPrincipal struct {
 type verifiedIssuer struct {
 	config   IssuerConfig
 	verifier *oidc.IDTokenVerifier
+	// session and access verify an ID token past its expiry together with the access token of the
+	// same login. Only people's issuers with OIDC discovery have them.
+	session *oidc.IDTokenVerifier
+	access  *oidc.IDTokenVerifier
 }
+
+// pairSkew bounds how far apart the ID and access token of one login may have been issued.
+const pairSkew = time.Minute
+
 type Auth struct {
 	doppler    *DopplerConfig
 	cloudflare *CloudflareConfig
@@ -199,13 +207,17 @@ func NewAuth(ctx context.Context, file string) (*Auth, error) {
 		}
 		for _, aud := range c.Audiences {
 			vcfg := c.forAudience(aud)
-			var verifier *oidc.IDTokenVerifier
+			vi := verifiedIssuer{config: vcfg}
 			if provider != nil {
-				verifier = provider.Verifier(&oidc.Config{ClientID: aud})
+				vi.verifier = provider.Verifier(&oidc.Config{ClientID: aud})
+				if !c.actions() {
+					vi.session = provider.Verifier(&oidc.Config{ClientID: aud, SkipExpiryCheck: true})
+					vi.access = provider.Verifier(&oidc.Config{SkipClientIDCheck: true})
+				}
 			} else {
-				verifier = oidc.NewVerifier(c.Issuer, keySet, &oidc.Config{ClientID: aud})
+				vi.verifier = oidc.NewVerifier(c.Issuer, keySet, &oidc.Config{ClientID: aud})
 			}
-			a.issuers = append(a.issuers, verifiedIssuer{config: vcfg, verifier: verifier})
+			a.issuers = append(a.issuers, vi)
 		}
 	}
 	return a, nil
@@ -232,6 +244,48 @@ func (a *Auth) VerifyFor(ctx context.Context, raw, usage string) (*VerifiedIdent
 		return &VerifiedIdentity{Expires: verified.Expiry, IssuerID: i.config.ID, Claims: claims}, nil
 	}
 	return nil, errors.New("OIDC JWT not valid for requested domain")
+}
+
+// VerifyPair verifies a bearer ID token, and with an access token of the same login it accepts the
+// ID token past its expiry. Both tokens must come from the same issuer and subject, the access token's
+// client_id must be the ID token's audience, and both must have been issued within pairSkew. The
+// claims come from the ID token; the identity expires with the access token. Without an access token
+// this is VerifyFor.
+func (a *Auth) VerifyPair(ctx context.Context, idRaw, accessRaw, usage string) (*VerifiedIdentity, error) {
+	if accessRaw == "" {
+		return a.VerifyFor(ctx, idRaw, usage)
+	}
+	if strings.Count(idRaw, ".") != 2 || strings.Count(accessRaw, ".") != 2 {
+		return nil, errors.New("invalid OIDC JWT")
+	}
+	for _, i := range a.issuers {
+		if i.session == nil || i.access == nil || !i.config.allows(usage) {
+			continue
+		}
+		id, err := i.session.Verify(ctx, idRaw)
+		if err != nil {
+			continue
+		}
+		access, err := i.access.Verify(ctx, accessRaw)
+		if err != nil {
+			continue
+		}
+		var bound struct {
+			ClientID string `json:"client_id"`
+		}
+		skew := access.IssuedAt.Sub(id.IssuedAt)
+		if access.Claims(&bound) != nil || bound.ClientID == "" || bound.ClientID != i.config.Audiences[0] ||
+			id.Subject == "" || access.Subject != id.Subject || id.IssuedAt.IsZero() || access.IssuedAt.IsZero() ||
+			skew < -pairSkew || skew > pairSkew {
+			continue
+		}
+		claims := map[string]any{}
+		if err := id.Claims(&claims); err != nil {
+			return nil, errors.New("invalid claims")
+		}
+		return &VerifiedIdentity{Expires: access.Expiry, IssuerID: i.config.ID, Claims: claims}, nil
+	}
+	return nil, errors.New("OIDC JWT pair not valid for requested domain")
 }
 func (a *Auth) Verify(ctx context.Context, raw string) (*VerifiedIdentity, error) {
 	return a.VerifyFor(ctx, raw, "oci")
