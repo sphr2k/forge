@@ -85,6 +85,9 @@ func (g GrantConfig) validateDomain(issuer IssuerConfig, cfg *CloudflareConfig) 
 			return cf.API.Validate()
 		}
 		if cf.R2 != nil && issuer.allows(r2Usage) {
+			if cf.R2.AnyBucket() && issuer.actions() {
+				return errors.New("an R2 wildcard requires an identity issuer for people")
+			}
 			return cf.R2.Validate()
 		}
 	} else if (g.OCI != nil) != (g.GitHub != nil) && (g.OCI != nil && issuer.allows("oci") || g.GitHub != nil && issuer.allows(githubUsage)) {

@@ -176,7 +176,35 @@ func TestCloudflareR2StateExchange(t *testing.T) {
 	}
 }
 
-// One identity issuer for people may hold grants of several credential types: one R2 grant per bucket, no wildcard.
+// An R2 wildcard names every bucket of the account for one exact directory and actions. Only an identity
+// issuer for people may hold it, and it may not share a grant with named buckets.
+func TestCloudflareR2Wildcard(t *testing.T) {
+	cfg := &CloudflareConfig{Account: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	people := IssuerConfig{ID: "people", Issuer: "https://people.test", Audiences: []string{"r2-only"}, Usages: []string{"cloudflare-r2"}}
+	actions := IssuerConfig{ID: "actions", Issuer: actionsIssuer, Audiences: []string{"forge-cloudflare-r2"}, Usages: []string{actionsUsage}}
+	grant := func(buckets ...string) GrantConfig {
+		return GrantConfig{Principal: "owner", Cloudflare: &CloudflareGrant{R2: &cloudflare.R2Policy{Buckets: buckets, Prefix: "data/", Actions: []string{"GetObject"}}}}
+	}
+	if err := grant("*").validateDomain(people, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := grant("*").validateDomain(actions, cfg); err == nil {
+		t.Fatal("GitHub Actions issuer accepted an R2 wildcard")
+	}
+	if err := grant("*", "a-bucket").validateDomain(people, cfg); err == nil {
+		t.Fatal("wildcard shared a grant with a named bucket")
+	}
+	covering := []cloudflare.R2Grant{{Bucket: "*", Prefix: "data/", Actions: []string{"GetObject"}}}
+	if !cloudflare.CoversR2(covering, cloudflare.R2Grant{Bucket: "any-bucket", Prefix: "data/x/", Actions: []string{"GetObject"}}) {
+		t.Fatal("wildcard does not cover a named bucket")
+	}
+	if cloudflare.CoversR2(covering, cloudflare.R2Grant{Bucket: "*", Prefix: "data/", Actions: []string{"GetObject"}}) {
+		t.Fatal("wildcard accepted as a requested bucket")
+	}
+}
+
+// One identity issuer for people may hold grants of several credential types: one R2 grant per bucket,
+// or the R2 wildcard as its only bucket.
 func TestCloudflareR2IdentityIssuer(t *testing.T) {
 	const policy = `apiVersion: forge/v1
 cloudflare: {account: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, defaultTTL: 5m, maxTTL: 5m, cleanupInterval: 1m, tokenBudget: 10, concurrent: 2, perMinute: 100}
@@ -184,6 +212,7 @@ issuers:
   - {id: people, issuer: https://people.test, audiences: [r2-only], usages: [sts, cloudflare-r2]}
 principals:
   - {id: owner, issuer: people, condition: "claims.email == 'owner@example.test'"}
+  - {id: operator, issuer: people, condition: "claims.email == 'operator@example.test'"}
 grants:
   - principal: owner
     github:
@@ -195,9 +224,12 @@ grants:
   - principal: owner
     cloudflare:
       r2: {buckets: [second-bucket, fourth-bucket], prefix: data/, actions: [GetObject]}
+  - principal: operator
+    cloudflare:
+      r2: {buckets: ["*"], prefix: data/, actions: [GetObject]}
 `
 	for name, buckets := range map[string]string{
-		"wildcard": `buckets: ["*"]`, "duplicate": "buckets: [second-bucket, second-bucket]",
+		"mixed wildcard": `buckets: ["*", second-bucket]`, "duplicate": "buckets: [second-bucket, second-bucket]",
 		"old form": "bucket: second-bucket", "empty": "buckets: []",
 	} {
 		if _, _, err := ParsePolicy([]byte(strings.Replace(policy, "buckets: [second-bucket, fourth-bucket]", buckets, 1))); err == nil {
@@ -252,6 +284,9 @@ grants:
 		{"ungranted bucket", "owner@example.test", "r2-only", "third-bucket", `["GetObject"]`, 403},
 		{"other person", "other@example.test", "r2-only", "first-bucket", `["GetObject"]`, 403},
 		{"other audience", "owner@example.test", "sts-only", "first-bucket", `["GetObject"]`, 401},
+		{"wildcard, any bucket", "operator@example.test", "r2-only", "third-bucket", `["GetObject"]`, 200},
+		{"wildcard, other action", "operator@example.test", "r2-only", "third-bucket", `["PutObject"]`, 403},
+		{"wildcard does not widen owner", "owner@example.test", "r2-only", "third-bucket", `["GetObject"]`, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := fmt.Sprintf(`{"account":%q,"r2":{"bucket":%q,"prefix":"data/","actions":%s}}`, a.cloudflare.Account, tc.bucket, tc.actions)

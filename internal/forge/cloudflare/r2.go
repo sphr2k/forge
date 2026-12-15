@@ -35,7 +35,22 @@ func (p R2Policy) Grants() []R2Grant {
 	return grants
 }
 
+// R2AnyBucket names every bucket of the account. It must be the only bucket of its grant, and only an
+// identity issuer for people may hold it.
+const R2AnyBucket = "*"
+
+// AnyBucket reports whether the policy entry names every bucket.
+func (p R2Policy) AnyBucket() bool {
+	return len(p.Buckets) == 1 && p.Buckets[0] == R2AnyBucket
+}
+
 func (p R2Policy) Validate() error {
+	if slices.Contains(p.Buckets, R2AnyBucket) {
+		if len(p.Buckets) != 1 {
+			return errors.New("the R2 wildcard must be the only bucket")
+		}
+		return R2Grant{Prefix: p.Prefix, Actions: p.Actions}.validateScope()
+	}
 	for i, g := range p.Grants() {
 		if err := g.Validate(); err != nil {
 			return err
@@ -73,6 +88,11 @@ func (g R2Grant) Validate() error {
 	if !r2Bucket.MatchString(g.Bucket) {
 		return errors.New("invalid R2 bucket")
 	}
+	return g.validateScope()
+}
+
+// validateScope checks the directory prefix and actions, which every grant shares.
+func (g R2Grant) validateScope() error {
 	// R2 matches byte prefixes. Require a directory boundary so that a grant
 	// for one tenant cannot also match a sibling with a longer name.
 	prefix, ok := strings.CutSuffix(g.Prefix, "/")
@@ -129,7 +149,7 @@ func CoversR2(grants []R2Grant, requested R2Grant) bool {
 		missing[action] = true
 	}
 	for _, g := range grants {
-		if requested.Bucket != g.Bucket || !strings.HasPrefix(requested.Prefix, g.Prefix) || g.Validate() != nil {
+		if requested.Bucket != g.Bucket && g.Bucket != R2AnyBucket || !strings.HasPrefix(requested.Prefix, g.Prefix) || g.validateScope() != nil {
 			continue
 		}
 		for _, action := range g.Actions {
