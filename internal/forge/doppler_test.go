@@ -44,7 +44,6 @@ func TestDopplerPolicy(t *testing.T) {
 		{"config: dev", "config: ''"},
 		{"config: dev", "config: dev, access: write"},
 		{"principal: preview", "principal: preview\n    oci: {repositories: [example/target], actions: [pull]}"},
-		{"event: push", "event: schedule"},
 	} {
 		if _, _, err := ParsePolicy([]byte(strings.Replace(example, pair[0], pair[1], 1))); err == nil {
 			t.Errorf("accepted %q", pair)

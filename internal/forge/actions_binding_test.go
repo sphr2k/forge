@@ -176,11 +176,18 @@ func TestScheduledActionsPolicy(t *testing.T) {
 	for _, invalid := range []string{
 		actionsGitHubPolicy(scheduledEvent, ""),
 		actionsGitHubPolicy(scheduledEvent, testRunnerRule+"      commit: "+testReusableSHA+"\n"),
-		policy + "  - principal: automation\n    cloudflare:\n      api: {permissions: [Account Settings Read]}\n",
-		policy + "  - principal: automation\n    oci: {repositories: [example/target], actions: [pull]}\n",
 	} {
 		if _, _, err := ParsePolicy([]byte(invalid)); err == nil {
-			t.Fatal("accepted invalid schedule binding or non-GitHub grant")
+			t.Fatal("accepted invalid schedule binding")
+		}
+	}
+	// A schedule takes the same grant kinds as push and dispatch; the reviewed policy decides.
+	for _, grant := range []string{
+		"    cloudflare:\n      api: {permissions: [Account Settings Read]}\n",
+		"    oci: {repositories: [example/target], actions: [pull]}\n",
+	} {
+		if _, _, err := ParsePolicy([]byte(policy + "  - principal: automation\n" + grant)); err != nil {
+			t.Fatalf("rejected scheduled grant: %v", err)
 		}
 	}
 }
