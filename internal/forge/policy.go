@@ -159,6 +159,9 @@ func ParsePolicy(data []byte) (*Auth, []IssuerConfig, error) {
 		if b := principal.Actions; b != nil && b.Event == scheduledEvent && g.GitHub == nil {
 			return nil, nil, errors.New("scheduled Actions grants require GitHub resources")
 		}
+		if b := principal.Actions; b != nil && b.Mode == privatePRMode && !g.readOnly() {
+			return nil, nil, errors.New("private-pr grants must be read-only")
+		}
 		if g.Doppler != nil {
 			if err := g.validateDoppler(issuer, cfg.Doppler); err != nil {
 				return nil, nil, err
