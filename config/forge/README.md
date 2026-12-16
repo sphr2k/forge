@@ -94,8 +94,8 @@ Cloudflare API permissions ending in ` Read`, R2 `GetObject`,
 `HeadObject` and `ListObjectsV2`, OCI `pull`, GitHub `read` and Doppler.
 A read grant still exposes what it can read to that code.
 
-Choose one event per principal. A schedule is opt-in and permits GitHub
-grants only. Use a separate principal for push or workflow_dispatch.
+Choose one event per principal. A schedule is opt-in and takes the same
+grants as push and dispatch. Use a separate principal for push or workflow_dispatch.
 Both schedule and private-main require an explicit runner list. Only
 `[github-hosted]` is supported here. The signed
 [runner_environment claim](https://docs.github.com/en/actions/reference/security/oidc)
