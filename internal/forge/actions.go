@@ -13,6 +13,8 @@ const (
 	apiUsage           = "cloudflare-api"
 	r2Usage            = "cloudflare-r2"
 	privateMainMode    = "private-main"
+	privatePRMode      = "private-pr"
+	pullRequestEvent   = "pull_request"
 	manualEvent        = "workflow_dispatch"
 	scheduledEvent     = "schedule"
 	githubHostedRunner = "github-hosted"
@@ -42,6 +44,7 @@ type ActionsBinding struct {
 }
 
 var (
+	pullRequestRef   = regexp.MustCompile(`^refs/pull/[1-9][0-9]*/merge$`)
 	revision         = regexp.MustCompile("^[0-9a-f]{40}$")
 	numericID        = regexp.MustCompile("^[1-9][0-9]*$")
 	repositoryName   = regexp.MustCompile(`^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`)
@@ -59,22 +62,30 @@ func (b *ActionsBinding) validate(issuer IssuerConfig) error {
 	if b == nil || (b.Commit != "" && (!revision.MatchString(b.Commit) || b.Event != manualEvent)) || !numericID.MatchString(b.OwnerID) || !numericID.MatchString(b.RepositoryID) ||
 		!repositoryName.MatchString(b.Repository) || !workflowName.MatchString(b.Workflow) ||
 		!strings.HasPrefix(b.Ref, "refs/heads/") || len(b.Ref) == len("refs/heads/") || strings.ContainsAny(b.Ref, "*?[] ") ||
-		(b.Event != pushAction && b.Event != manualEvent && b.Event != scheduledEvent) ||
+		(b.Event != pushAction && b.Event != manualEvent && b.Event != scheduledEvent && b.Event != pullRequestEvent) ||
 		(b.Reusable != "" && !reusableWorkflow.MatchString(b.Reusable)) {
 		return errors.New("invalid or missing GitHub Actions binding")
 	}
 	switch b.Mode {
 	case privateMainMode:
-		if b.Ref != "refs/heads/main" || b.Reusable == "" || b.Commit != "" {
+		if b.Ref != "refs/heads/main" || b.Reusable == "" || b.Commit != "" || b.Event == pullRequestEvent {
 			return errors.New("private-main binding requires main and a pinned reusable workflow")
 		}
+	case privatePRMode:
+		// ref names the pull request's base branch; the job itself runs on refs/pull/<n>/merge.
+		if b.Event != pullRequestEvent || b.Ref != "refs/heads/main" || b.Reusable == "" || b.Commit != "" || b.Environment != "" {
+			return errors.New("private-pr binding requires pull_request into main and a pinned reusable workflow")
+		}
 	case "":
+		if b.Event == pullRequestEvent {
+			return errors.New("pull_request requires private-pr mode")
+		}
 	default:
 		return errors.New("invalid GitHub Actions binding mode")
 	}
 	if b.RunnerEnvironments == nil {
-		if b.Mode == privateMainMode || b.Event == scheduledEvent {
-			return errors.New("explicit runnerEnvironments required for private-main and schedule")
+		if b.Mode != "" || b.Event == scheduledEvent {
+			return errors.New("explicit runnerEnvironments required for private modes and schedule")
 		}
 		return nil
 	}
@@ -93,8 +104,16 @@ func (b *ActionsBinding) matches(c map[string]any) bool {
 	if b == nil {
 		return true
 	}
+	ref := b.Ref
+	if b.Mode == privatePRMode {
+		claimed, _ := c["ref"].(string)
+		if !pullRequestRef.MatchString(claimed) || c["base_ref"] != strings.TrimPrefix(b.Ref, "refs/heads/") {
+			return false
+		}
+		ref = claimed
+	}
 	if c["repository_owner_id"] != b.OwnerID || c["repository_id"] != b.RepositoryID ||
-		c["repository"] != b.Repository || c["ref"] != b.Ref || c["event_name"] != b.Event ||
+		c["repository"] != b.Repository || c["ref"] != ref || c["event_name"] != b.Event ||
 		!b.trustedRevision(c) ||
 		(b.Environment != "" && c["environment"] != b.Environment) {
 		return false
@@ -105,7 +124,7 @@ func (b *ActionsBinding) matches(c map[string]any) bool {
 			return false
 		}
 	}
-	caller := b.Repository + "/.github/workflows/" + b.Workflow + "@" + b.Ref
+	caller := b.Repository + "/.github/workflows/" + b.Workflow + "@" + ref
 	if c["workflow_ref"] != caller {
 		return false
 	}
@@ -161,7 +180,7 @@ func (c IssuerConfig) forAudience(aud string) IssuerConfig {
 }
 
 func (b *ActionsBinding) trustedRevision(c map[string]any) bool {
-	if b.Mode == privateMainMode {
+	if b.Mode == privateMainMode || b.Mode == privatePRMode {
 		// matches also authenticates the pinned reusable workflow. This mode
 		// grants no assurance about the caller's source revision or inputs.
 		return c["repository_visibility"] == "private"
@@ -171,4 +190,48 @@ func (b *ActionsBinding) trustedRevision(c map[string]any) bool {
 	}
 	// A pinned manual job must execute the exact reviewed workflow and source.
 	return c["workflow_sha"] == b.Commit && c["sha"] == b.Commit && c["repository_visibility"] == "private"
+}
+
+// readOnly reports whether a grant can only read. A private-pr job runs unreviewed
+// pull request code, so its grants never write.
+func (g GrantConfig) readOnly() bool {
+	if g.Doppler != nil {
+		return true // Doppler grants issue read-only service tokens.
+	}
+	if cf := g.Cloudflare; cf != nil {
+		if cf.API != nil {
+			for _, permission := range cf.API.Permissions {
+				if !strings.HasSuffix(permission, " Read") {
+					return false
+				}
+			}
+		}
+		if cf.R2 != nil {
+			for _, action := range cf.R2.Actions {
+				if action != "GetObject" && action != "HeadObject" && action != "ListObjectsV2" {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if g.OCI != nil {
+		for _, action := range g.OCI.Actions {
+			if action != "pull" {
+				return false
+			}
+		}
+		return true
+	}
+	if g.GitHub != nil {
+		for _, set := range []map[string]string{g.GitHub.Permissions.Repository, g.GitHub.Permissions.Organization} {
+			for _, level := range set {
+				if level != "read" {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return false
 }

@@ -75,6 +75,25 @@ This mode accepts an unprotected ref only with signed private visibility
 and the exact reusable workflow path and SHA. It trusts caller content.
 The pin cannot establish review of checked-out code or supplied inputs.
 
+For plans on pull requests in a private repository, use `private-pr`:
+
+```yaml
+mode: private-pr
+ref: refs/heads/main
+event: pull_request
+runnerEnvironments: [self-hosted]
+reusable: example/ci/.github/workflows/shared.yml@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+```
+
+Here `ref` names the base branch. The job must carry `ref`
+`refs/pull/<n>/merge`, the matching `base_ref`, the caller
+`workflow_ref` at that merge ref, signed private visibility and the
+exact reusable workflow. The job runs unreviewed pull request code, so
+every grant of a `private-pr` principal must be read-only. That means
+Cloudflare API permissions ending in ` Read`, R2 `GetObject`,
+`HeadObject` and `ListObjectsV2`, OCI `pull`, GitHub `read` and Doppler.
+A read grant still exposes what it can read to that code.
+
 Choose one event per principal. A schedule is opt-in and permits GitHub
 grants only. Use a separate principal for push or workflow_dispatch.
 Both schedule and private-main require an explicit runner list. Only
